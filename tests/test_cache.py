@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -123,6 +124,7 @@ async def test_reconcile_nulls_deleted_backups_only_on_scanned_targets(tmp_path:
             LatestBackup("j", "new", "t1", newer, 7),
         ],
         {"t1"},
+        T0 + timedelta(days=10),
     )
     rows = {(r.database, r.target): r for r in await cache.states()}
     assert rows[("a", "t1")].last_success_at == newer
@@ -159,4 +161,36 @@ async def test_latest_durations(tmp_path: Path) -> None:
     await cache.record_result(result(at=T0 + timedelta(hours=1), duration=42))
     await cache.record_result(result(db="o", duration=5))
     assert await cache.latest_durations() == {("j", "d"): 42.0, ("j", "o"): 5.0}
+    await cache.close()
+
+
+async def test_reconcile_does_not_regress_live_result(tmp_path: Path) -> None:
+    cache, _ = await Cache.open(tmp_path / "s.sqlite", 5)
+    await cache.record_result(result())
+    await cache.apply_reconcile([], {"t1"}, T0 - timedelta(minutes=1))
+    (row,) = await cache.states()
+    assert row.last_success_at == T0 and row.last_size == 100
+    await cache.apply_reconcile([], {"t1"}, T0 + timedelta(minutes=1))
+    (row,) = await cache.states()
+    assert row.last_success_at is None
+    await cache.close()
+
+
+async def test_concurrent_record_and_reconcile(tmp_path: Path) -> None:
+    cache, _ = await Cache.open(tmp_path / "s.sqlite", 100)
+    scan = T0 - timedelta(hours=1)
+    jobs = []
+    for i in range(10):
+        db = f"db{i}"
+        jobs.append(cache.record_result(result(db=db, at=T0 + timedelta(minutes=i))))
+        jobs.append(
+            cache.apply_reconcile(
+                [LatestBackup("j", db, "t1", T0 - timedelta(days=1), 1)], {"t1"}, scan
+            )
+        )
+    await asyncio.gather(*jobs)
+    assert len(await cache.history("j", 1000)) == 10
+    rows = await cache.states()
+    assert len(rows) == 10
+    assert all(r.last_ok is True and r.last_success_at is not None for r in rows)
     await cache.close()

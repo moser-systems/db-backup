@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -104,6 +105,7 @@ class Cache:
     def __init__(self, db: aiosqlite.Connection, history_keep: int) -> None:
         self._db = db
         self._history_keep = history_keep
+        self._lock = asyncio.Lock()
 
     @classmethod
     async def open(cls, path: Path, history_keep: int) -> tuple[Cache, bool]:
@@ -111,16 +113,20 @@ class Cache:
         fresh = not path.exists()
         if not fresh:
             fresh = not await cls._is_usable(path)
-            if fresh:
-                _delete_files(path)
+        if fresh:
+            _delete_files(path)
         db = await aiosqlite.connect(path)
-        await db.execute("PRAGMA journal_mode=WAL")
-        await db.executescript(_SCHEMA)
-        await db.execute(
-            "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?)",
-            (str(SCHEMA_VERSION),),
-        )
-        await db.commit()
+        try:
+            await db.execute("PRAGMA journal_mode=WAL")
+            await db.executescript(_SCHEMA)
+            await db.execute(
+                "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?)",
+                (str(SCHEMA_VERSION),),
+            )
+            await db.commit()
+        except BaseException:
+            await db.close()
+            raise
         return cls(db, history_keep), fresh
 
     @staticmethod
@@ -146,6 +152,14 @@ class Cache:
         await self._db.close()
 
     async def record_result(self, result: DatabaseResult) -> None:
+        async with self._lock:
+            try:
+                await self._record_result(result)
+            except BaseException:
+                await self._db.rollback()
+                raise
+
+    async def _record_result(self, result: DatabaseResult) -> None:
         started = _enc(result.started_at)
         finished = _enc(result.finished_at)
         for t in result.targets:
@@ -192,47 +206,62 @@ class Cache:
         await self._db.commit()
 
     async def record_job_failure(self, job: str, error: str, at: datetime) -> None:
-        await self._db.execute(
-            "INSERT INTO job_failures (job, at, error) VALUES (?, ?, ?)"
-            " ON CONFLICT (job) DO UPDATE SET at = excluded.at, error = excluded.error",
-            (job, _enc(at), error),
-        )
-        await self._db.commit()
+        async with self._lock:
+            await self._db.execute(
+                "INSERT INTO job_failures (job, at, error) VALUES (?, ?, ?)"
+                " ON CONFLICT (job) DO UPDATE SET at = excluded.at, error = excluded.error",
+                (job, _enc(at), error),
+            )
+            await self._db.commit()
 
     async def clear_job_failure(self, job: str) -> None:
-        await self._db.execute("DELETE FROM job_failures WHERE job = ?", (job,))
-        await self._db.commit()
+        async with self._lock:
+            await self._db.execute("DELETE FROM job_failures WHERE job = ?", (job,))
+            await self._db.commit()
 
     async def job_failures(self) -> dict[str, tuple[datetime, str]]:
         async with self._db.execute("SELECT job, at, error FROM job_failures") as cur:
             rows = await cur.fetchall()
         return {job: (_dec_req(at), error) for job, at, error in rows}
 
-    async def apply_reconcile(self, latest: list[LatestBackup], scanned_targets: set[str]) -> None:
+    async def apply_reconcile(
+        self,
+        latest: list[LatestBackup],
+        scanned_targets: set[str],
+        scan_started_at: datetime,
+    ) -> None:
+        """Apply a storage scan. Rows attempted at/after ``scan_started_at`` are left alone."""
         newest = {(b.job, b.database, b.target): b for b in latest if b.target in scanned_targets}
-        try:
-            async with self._db.execute("SELECT job, database, target FROM state") as cur:
-                existing = {tuple(r) for r in await cur.fetchall()}
-            for key in existing:
-                if key[2] not in scanned_targets:
-                    continue
-                b = newest.get((key[0], key[1], key[2]))
-                await self._db.execute(
-                    "UPDATE state SET last_success_at = ?, last_size = ?"
-                    " WHERE job = ? AND database = ? AND target = ?",
-                    (_enc(b.timestamp) if b else None, b.size if b else None, *key),
-                )
-            for key, b in newest.items():
-                if key not in existing:
+        cutoff = _enc(scan_started_at)
+        async with self._lock:
+            try:
+                async with self._db.execute("SELECT job, database, target FROM state") as cur:
+                    existing = {tuple(r) for r in await cur.fetchall()}
+                for key in existing:
+                    if key[2] not in scanned_targets:
+                        continue
+                    b = newest.get((key[0], key[1], key[2]))
                     await self._db.execute(
-                        "INSERT INTO state (job, database, target, last_success_at, last_size)"
-                        " VALUES (?, ?, ?, ?, ?)",
-                        (*key, _enc(b.timestamp), b.size),
+                        "UPDATE state SET last_success_at = ?, last_size = ?"
+                        " WHERE job = ? AND database = ? AND target = ?"
+                        " AND (last_attempt_at IS NULL OR last_attempt_at < ?)",
+                        (_enc(b.timestamp) if b else None, b.size if b else None, *key, cutoff),
                     )
-            await self._db.commit()
-        except BaseException:
-            await self._db.rollback()
-            raise
+                for key, b in newest.items():
+                    if key not in existing:
+                        await self._db.execute(
+                            "INSERT INTO state (job, database, target, last_success_at, last_size)"
+                            " VALUES (?, ?, ?, ?, ?)"
+                            " ON CONFLICT (job, database, target) DO UPDATE SET"
+                            " last_success_at = excluded.last_success_at,"
+                            " last_size = excluded.last_size"
+                            " WHERE state.last_attempt_at IS NULL OR state.last_attempt_at < ?",
+                            (*key, _enc(b.timestamp), b.size, cutoff),
+                        )
+                await self._db.commit()
+            except BaseException:
+                await self._db.rollback()
+                raise
 
     async def states(self) -> list[StateRow]:
         async with self._db.execute(
@@ -292,9 +321,10 @@ class Cache:
         return None if row is None else str(row[0])
 
     async def set_meta(self, key: str, value: str) -> None:
-        await self._db.execute(
-            "INSERT INTO meta (key, value) VALUES (?, ?)"
-            " ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-            (key, value),
-        )
-        await self._db.commit()
+        async with self._lock:
+            await self._db.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?)"
+                " ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+            await self._db.commit()
