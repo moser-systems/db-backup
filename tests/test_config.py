@@ -87,3 +87,10 @@ def test_settings_default_path(monkeypatch: pytest.MonkeyPatch) -> None:
     assert Settings(_env_file=None).config == Path("/etc/db-backup/config.yaml")
     monkeypatch.setenv("DB_BACKUP_CONFIG", "/x/c.yaml")
     assert Settings(_env_file=None).config == Path("/x/c.yaml")
+
+
+@pytest.mark.parametrize("bad", ["1.5", "[1, 2]", "{a: 1}", "true"])
+def test_non_str_int_duration_is_config_error(tmp_path: Path, bad: str) -> None:
+    text = MINIMAL_YAML.replace('databases: "*"', f'databases: "*"\n    timeout: {bad}')
+    with pytest.raises(ConfigError, match="invalid duration"):
+        load_config(write(tmp_path, text), env={"PW": "x"})

@@ -37,7 +37,7 @@ class ConfigError(Exception):
     """Raised for any problem loading or validating the configuration."""
 
 
-def parse_duration(value: str | int | timedelta) -> timedelta:
+def parse_duration(value: object) -> timedelta:
     """Parse ``90s``/``30m``/``2h``/``1d``, int seconds or a timedelta."""
     if isinstance(value, timedelta):
         return value
@@ -45,6 +45,8 @@ def parse_duration(value: str | int | timedelta) -> timedelta:
         raise ValueError(f"invalid duration: {value!r}")
     if isinstance(value, int):
         return timedelta(seconds=value)
+    if not isinstance(value, str):
+        raise ValueError(f"invalid duration: {value!r}")
     match = _DURATION_RE.match(value.strip())
     if not match:
         raise ValueError(f"invalid duration: {value!r} (use e.g. 90s, 30m, 2h, 1d)")
