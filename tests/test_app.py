@@ -357,3 +357,11 @@ async def test_job_runner_propagates_cancellation(
         with pytest.raises(asyncio.CancelledError):
             await run(cfg.resolved_jobs()[0])
         assert app.state.state.snapshot(datetime.now(UTC)).job_failures == {}
+
+
+async def test_healthz_ok_with_no_jobs(tmp_path: Path) -> None:
+    cfg = config(tmp_path).model_copy(update={"jobs": []})
+    app = create_app(cfg, start_background=True)
+    async with app.router.lifespan_context(app), client_for(app) as client:
+        r = await client.get("/healthz")
+        assert r.status_code == 200 and r.json() == {"status": "ok"}

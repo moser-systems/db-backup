@@ -47,10 +47,12 @@ class Scheduler:
         self._loops: list[asyncio.Task[None]] = []
         self._job_tasks: dict[str, asyncio.Task[None]] = {}
         self._next: dict[str, datetime] = {}
+        self._started = False
 
     def start(self) -> None:
-        if self._loops:
+        if self._started:
             return
+        self._started = True
         self._semaphore = asyncio.Semaphore(self._max_concurrent)
         self._loops = [
             asyncio.create_task(self._loop(job), name=f"scheduler:{job.name}") for job in self._jobs
@@ -67,6 +69,7 @@ class Scheduler:
         self._loops = []
         self._job_tasks.clear()
         self._next.clear()
+        self._started = False
 
     def next_runs(self) -> dict[str, datetime]:
         return dict(self._next)
@@ -79,7 +82,8 @@ class Scheduler:
         return frozenset(self._job_tasks)
 
     def is_alive(self) -> bool:
-        return bool(self._loops) and all(not t.done() for t in self._loops)
+        """Started and every job loop still running (trivially true with no jobs)."""
+        return self._started and all(not t.done() for t in self._loops)
 
     def _compute_next(self, job: Job, now: datetime, last: datetime | None) -> datetime:
         """Next fire as a UTC instant strictly after ``now`` and ``last``."""

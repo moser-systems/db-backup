@@ -365,3 +365,15 @@ async def test_early_wake_runs_once_per_fire() -> None:
     minutes = [f.replace(second=0, microsecond=0) for f in fires]
     assert len(minutes) >= 3
     assert len(set(minutes)) == len(minutes)
+
+
+async def test_no_jobs_is_alive_after_start() -> None:
+    async def run(job: Job) -> None:
+        pass
+
+    s = Scheduler([], run, tz=ZURICH, max_concurrent=1, on_skip=lambda n: None)
+    assert not s.is_alive()
+    s.start()
+    assert s.is_alive()
+    await s.stop()
+    assert not s.is_alive()
