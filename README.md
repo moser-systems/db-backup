@@ -269,3 +269,17 @@ uv run pytest -m "not integration"   # unit tests
 uv run pytest -m integration         # needs Docker (testcontainers)
 uv run ruff check . && uv run mypy src
 ```
+
+### CI and dependency updates
+
+- `.github/workflows/ci.yml` runs lint (`ruff check`, `ruff format --check`), `mypy`, unit tests on
+  Python 3.14 (required) and newer versions (informational), and the Docker-based integration tests
+  (MariaDB, PostgreSQL, MinIO, FTP, Playwright) on every push to `main` and every pull request.
+- `.github/workflows/image.yml` builds `deploy/Dockerfile`, smoke-tests the image (client binaries
+  present, missing config exits with code 2) and, on `main` and `v*` tags, pushes a multi-arch
+  (`linux/amd64`, `linux/arm64`) image to `ghcr.io/<owner>/<repo>`. Pull requests only build.
+- Dependencies are kept up to date by the [Renovate GitHub app](https://github.com/apps/renovate)
+  (`renovate.json`): minor, patch and digest updates (Python packages via `uv.lock`, GitHub
+  Actions, Docker images) are automerged once CI is green; major updates and Python
+  interpreter/base-image bumps wait for review. Automerge requires "Allow auto-merge" in the
+  repository settings and branch protection on `main` with the CI checks marked as required.
