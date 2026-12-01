@@ -172,3 +172,28 @@ async def test_list_unusable_size_is_storage_error(monkeypatch, info):
     cls.return_value.exists.return_value = True
     with pytest.raises(StorageError):
         await FtpStorage("ftp", _tls_cfg()).list()
+
+
+@pytest.mark.parametrize("wrong", [False, True])
+async def test_storage_does_not_trust_exists(monkeypatch, cfg_factory, wrong):
+    """vsftpd-like servers: aioftp's exists() can answer wrongly (it parses LIST output).
+
+    Writing twice into the same directory, overwriting a key and deleting must still work.
+    """
+
+    async def lying_exists(self, path):  # noqa: ARG001
+        return wrong
+
+    monkeypatch.setattr(ftp_module.aioftp.Client, "exists", lying_exists)
+    s = FtpStorage("f", cfg_factory(f"/lying-{wrong}"))
+    for key in ["j/db/db-20261201T020000Z.sql", "j/db/db-20261202T020000Z.sql"] * 2:
+        w = await s.open_writer(key)
+        await w.write(b"abc")
+        assert await w.commit() == 3
+    assert [o.key for o in await s.list()] == [
+        "j/db/db-20261201T020000Z.sql",
+        "j/db/db-20261202T020000Z.sql",
+    ]
+    await s.delete("j/db/db-20261201T020000Z.sql")
+    await s.delete("j/db/db-20261201T020000Z.sql")  # already gone: no error
+    assert [o.key for o in await s.list()] == ["j/db/db-20261202T020000Z.sql"]

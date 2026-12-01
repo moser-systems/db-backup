@@ -14,6 +14,38 @@ PARTIAL = ".partial"
 # aioftp errors, socket/SSL errors (OSError, TimeoutError) and truncated replies.
 _ERRORS = (aioftp.AIOFTPException, OSError, EOFError)
 
+# aioftp's exists() is unreliable on servers without MLST (e.g. vsftpd): it falls back to
+# parsing a LIST of the parent. Directory creation and removal therefore never rely on it;
+# a "550"/"521" reply is taken as "already exists" / "not there".
+_GONE_OR_EXISTS = {"550", "521"}
+
+
+def _is_550(e: aioftp.StatusCodeError) -> bool:
+    return bool({str(c) for c in e.received_codes} & _GONE_OR_EXISTS)
+
+
+async def _ensure_dir(client: Any, path: PurePosixPath) -> None:
+    """``mkdir -p`` without exists(): MKD every component, tolerating "already exists".
+
+    A directory that truly cannot be created surfaces when the upload into it fails.
+    """
+    current = PurePosixPath(path.anchor) if path.is_absolute() else PurePosixPath()
+    for part in path.parts[1:] if path.is_absolute() else path.parts:
+        current = current / part
+        try:
+            await client.command(f"MKD {current}", "257")
+        except aioftp.StatusCodeError as e:
+            if not _is_550(e):
+                raise
+
+
+async def _remove_if_present(client: Any, path: PurePosixPath) -> None:
+    try:
+        await client.remove_file(path)
+    except aioftp.StatusCodeError as e:
+        if not _is_550(e):
+            raise
+
 
 class _FtpWriter:
     def __init__(self, storage: FtpStorage, client: Any, stream: Any, final: PurePosixPath) -> None:
@@ -46,8 +78,7 @@ class _FtpWriter:
         except Exception:  # noqa: BLE001
             return
         try:
-            if await fresh.exists(self._partial):
-                await fresh.remove_file(self._partial)
+            await _remove_if_present(fresh, self._partial)
         except Exception:  # noqa: BLE001
             pass
         await self._s.disconnect(fresh)
@@ -68,8 +99,7 @@ class _FtpWriter:
         self._check_open()
         try:
             await self._stream.finish()  # waits for the server's transfer-complete reply
-            if await self._client.exists(self._final):
-                await self._client.remove_file(self._final)
+            await _remove_if_present(self._client, self._final)
             await self._client.rename(self._partial, self._final)
         except _ERRORS as e:
             raise await self._fail("commit", e) from e
@@ -136,7 +166,7 @@ class FtpStorage:
         except _ERRORS as e:
             raise self.err("connect", e) from e
         try:
-            await client.make_directory(final.parent, parents=True)
+            await _ensure_dir(client, final.parent)
             stream = await client.upload_stream(partial)
         except BaseException as e:
             client.close()  # never leak the connection, even when cancelled
@@ -178,8 +208,7 @@ class FtpStorage:
         except _ERRORS as e:
             raise self.err("connect", e) from e
         try:
-            if await client.exists(path):
-                await client.remove_file(path)
+            await _remove_if_present(client, path)
             parent = path.parent
             while parent != self._root and self._root in parent.parents:
                 try:

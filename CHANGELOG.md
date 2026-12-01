@@ -36,6 +36,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   container image published to `ghcr.io/moser-systems/db-backup`, Renovate for dependency updates.
 - Licensed under the Apache License 2.0.
 
+### Fixed
+
+- FTP targets work with servers without MLST support (e.g. vsftpd): directory creation, overwrite
+  and delete no longer rely on aioftp's `exists()`.
+
 ### Security
 
 - Database names from discovery are validated and passed to `pg_dump` as a quoted conninfo value,
