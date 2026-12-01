@@ -1,9 +1,26 @@
-# db-backup
+<p align="center">
+  <img src="docs/logo.svg" alt="db-backup logo" width="128" height="128">
+</p>
 
-A central backup server for MariaDB and PostgreSQL. One long-running service and one YAML file
-replace a cron job or Nomad batch job per database: it discovers databases, dumps them on a cron
-schedule, streams the (compressed) dump to one or more targets (S3, local directory, FTP), applies
-retention, and exposes a read-only web UI, JSON API and Prometheus metrics.
+<h1 align="center">db-backup</h1>
+
+<p align="center">
+  Central backup server for MariaDB and PostgreSQL — scheduled, streamed, monitored.
+</p>
+
+<p align="center">
+  <a href="https://github.com/moser-systems/db-backup/actions/workflows/ci.yml"><img src="https://github.com/moser-systems/db-backup/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/moser-systems/db-backup/actions/workflows/image.yml"><img src="https://github.com/moser-systems/db-backup/actions/workflows/image.yml/badge.svg?branch=main" alt="Container image"></a>
+  <a href="https://github.com/moser-systems/db-backup/releases/latest"><img src="https://img.shields.io/github/v/release/moser-systems/db-backup" alt="Latest release"></a>
+  <a href="https://github.com/moser-systems/db-backup/pkgs/container/db-backup"><img src="https://img.shields.io/badge/ghcr.io-moser--systems%2Fdb--backup-2496ED?logo=docker&amp;logoColor=white" alt="Container image on ghcr.io"></a>
+  <img src="https://img.shields.io/badge/python-3.14%2B-3776AB?logo=python&amp;logoColor=white" alt="Python 3.14+">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/moser-systems/db-backup" alt="License: Apache-2.0"></a>
+</p>
+
+One long-running service and one YAML file replace a cron job or Nomad batch job per database:
+db-backup discovers databases, dumps them on a cron schedule, streams the (compressed) dump to one
+or more targets (S3, local directory, FTP), applies retention, and exposes a read-only web UI, JSON
+API and Prometheus metrics.
 
 - Dumps are streamed and uploaded atomically (`.partial` suffix, renamed on success); a failed
   dump never deletes older backups.
@@ -14,13 +31,27 @@ retention, and exposes a read-only web UI, JSON API and Prometheus metrics.
 
 ## Quick start
 
+Run the published image with your config and secrets:
+
+```sh
+docker run -d --name db-backup -p 8080:8080 \
+  -v "$PWD/config.yaml:/etc/db-backup/config.yaml:ro" \
+  --env-file .env \
+  ghcr.io/moser-systems/db-backup:0.1.0
+```
+
+Start from [`deploy/config.example.yaml`](deploy/config.example.yaml) and
+[`deploy/.env.example`](deploy/.env.example).
+
+Or try everything locally in a playground:
+
 ```sh
 cp deploy/.env.example deploy/.env             # edit secrets
 docker compose -f deploy/docker-compose.yml up --build
 ```
 
-The compose file starts MariaDB, PostgreSQL, an S3 server (SeaweedFS), an FTP server and db-backup with jobs that run
-every minute (`deploy/config.compose.yaml`). Open <http://localhost:8080>.
+The compose file starts MariaDB, PostgreSQL, an S3 server (SeaweedFS), an FTP server and db-backup
+with jobs that run every minute (`deploy/config.compose.yaml`). Open <http://localhost:8080>.
 
 Without Docker: `uv sync && DB_BACKUP_CONFIG=config.yaml uv run db-backup` (requires
 `mariadb-dump` and `pg_dump` for dumps, and `mariadb` and `psql` for database discovery, on
