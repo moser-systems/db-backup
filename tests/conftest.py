@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import copy
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 MINIMAL_YAML = """
@@ -89,3 +91,23 @@ def bad_job_name(name: str) -> Mutation:
 
 def keep_last_zero(d: dict[str, Any]) -> None:
     d["jobs"][0]["retention"] = {"keep_last": 0}
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) -> Any:
+    """With DB_BACKUP_REQUIRE_INTEGRATION=1 (CI), a skipped integration test is a failure.
+
+    Integration fixtures skip when Docker, an image or a client binary is unavailable, which is
+    right on a laptop but would let CI go green without testing anything.
+    """
+    outcome = yield
+    report = outcome.get_result()
+    if (
+        report.skipped
+        and os.environ.get("DB_BACKUP_REQUIRE_INTEGRATION") == "1"
+        and item.get_closest_marker("integration") is not None
+    ):
+        report.outcome = "failed"
+        report.longrepr = (
+            f"integration test skipped but DB_BACKUP_REQUIRE_INTEGRATION=1: {report.longrepr}"
+        )

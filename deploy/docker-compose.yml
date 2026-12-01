@@ -1,7 +1,7 @@
-# End-to-end playground: MariaDB, PostgreSQL, MinIO, FTP and db-backup.
+# End-to-end playground: MariaDB, PostgreSQL, S3 (SeaweedFS), FTP and db-backup.
 #   cp deploy/.env.example deploy/.env
 #   docker compose -f deploy/docker-compose.yml up --build
-# UI: http://localhost:8080  API: /api/v1/status  Metrics: /metrics  MinIO console: :9001
+# UI: http://localhost:8080  API: /api/v1/status  Metrics: /metrics
 services:
   mariadb:
     image: mariadb:11
@@ -23,30 +23,33 @@ services:
       interval: 5s
       retries: 20
 
-  minio:
-    image: minio/minio:latest
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_ROOT_USER: ${S3_ACCESS_KEY}
-      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY}
-    ports:
-      - "9001:9001"
+  # S3-compatible storage (SeaweedFS; the minio/minio image is no longer published).
+  # No identities configured: the S3 gateway accepts any credentials (local testing only).
+  s3:
+    image: chrislusf/seaweedfs:4.56
+    command: server -s3 -dir=/data -ip.bind=0.0.0.0
+    volumes:
+      - s3-data:/data
 
-  minio-init:
-    image: minio/mc:latest
+  s3-init:
+    image: amazon/aws-cli:latest
     depends_on:
-      - minio
+      - s3
     environment:
-      S3_ACCESS_KEY: ${S3_ACCESS_KEY}
-      S3_SECRET_KEY: ${S3_SECRET_KEY}
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
+      AWS_DEFAULT_REGION: us-east-1
     entrypoint:
       - /bin/sh
       - -c
       - |
-        until mc alias set local http://minio:9000 "$$S3_ACCESS_KEY" "$$S3_SECRET_KEY"; do
-          sleep 1
+        for i in $$(seq 1 60); do
+          aws --endpoint-url http://s3:8333 s3api head-bucket --bucket db-backups 2>/dev/null && exit 0
+          aws --endpoint-url http://s3:8333 s3 mb s3://db-backups && exit 0
+          sleep 2
         done
-        mc mb --ignore-existing local/db-backups
+        echo "S3 gateway not ready" >&2
+        exit 1
     restart: "no"
 
   ftp:
@@ -69,7 +72,7 @@ services:
         condition: service_healthy
       postgres:
         condition: service_healthy
-      minio-init:
+      s3-init:
         condition: service_completed_successfully
       ftp:
         condition: service_started
@@ -84,5 +87,6 @@ services:
       - /var/cache/db-backup
 
 volumes:
+  s3-data:
   ftp-data:
   local-backups:

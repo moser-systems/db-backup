@@ -41,7 +41,7 @@ def postgres() -> Iterator[Any]:
     from testcontainers.postgres import PostgresContainer
 
     try:
-        c = PostgresContainer("postgres:16", username="bk", password="pw", dbname="shop")
+        c = PostgresContainer("postgres:18", username="bk", password="pw", dbname="shop")
         c.start()
     except Exception as e:
         pytest.skip(f"cannot start Postgres container: {e}")

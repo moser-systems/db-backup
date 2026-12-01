@@ -54,7 +54,7 @@ def postgres() -> Iterator[Any]:
     from testcontainers.postgres import PostgresContainer
 
     try:
-        c = PostgresContainer("postgres:16", username="bk", password="pw", dbname="shop")
+        c = PostgresContainer("postgres:18", username="bk", password="pw", dbname="shop")
         c.start()
     except Exception as e:
         pytest.skip(f"cannot start Postgres container: {e}")
@@ -149,10 +149,10 @@ async def test_postgres_backup_restores(postgres: Any, tmp_path: Path) -> None:
     assert path.name.endswith(".dump")
 
     _psql(srv, "postgres", "CREATE DATABASE restored")
-    subprocess.run(
+    proc = subprocess.run(
         ["pg_restore", *_pg_conn(srv), "--dbname=restored", "--no-owner", str(path)],
         env=_pg_env(srv),
         capture_output=True,
-        check=True,
     )
+    assert proc.returncode == 0, proc.stderr.decode(errors="replace")
     assert _psql(srv, "restored", "SELECT count(*) FROM t").strip() == str(ROWS)

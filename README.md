@@ -19,7 +19,7 @@ cp deploy/.env.example deploy/.env             # edit secrets
 docker compose -f deploy/docker-compose.yml up --build
 ```
 
-The compose file starts MariaDB, PostgreSQL, MinIO, an FTP server and db-backup with jobs that run
+The compose file starts MariaDB, PostgreSQL, an S3 server (SeaweedFS), an FTP server and db-backup with jobs that run
 every minute (`deploy/config.compose.yaml`). Open <http://localhost:8080>.
 
 Without Docker: `uv sync && DB_BACKUP_CONFIG=config.yaml uv run db-backup` (requires
@@ -274,7 +274,7 @@ uv run ruff check . && uv run mypy src
 
 - `.github/workflows/ci.yml` runs lint (`ruff check`, `ruff format --check`), `mypy`, unit tests on
   Python 3.14 (required) and newer versions (informational), and the Docker-based integration tests
-  (MariaDB, PostgreSQL, MinIO, FTP, Playwright) on every push to `main` and every pull request.
+  (MariaDB, PostgreSQL, S3 via SeaweedFS, FTP, Playwright) on every push to `main` and every pull request.
 - `.github/workflows/image.yml` builds `deploy/Dockerfile`, smoke-tests the image (client binaries
   present, missing config exits with code 2) and, on `main` and `v*` tags, pushes a multi-arch
   (`linux/amd64`, `linux/arm64`) image to `ghcr.io/<owner>/<repo>`. Pull requests only build.

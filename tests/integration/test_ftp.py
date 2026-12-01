@@ -1,4 +1,6 @@
+import ftplib
 import shutil
+import time
 from collections.abc import Callable, Iterator
 
 import pytest
@@ -14,12 +16,26 @@ PASV_MIN = 21100
 PASV_MAX = 21110
 
 
+def _wait_for_login(host: str, port: int, timeout: float = 60.0) -> None:
+    """vsftpd logs nothing useful on start; poll until a login succeeds."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            with ftplib.FTP() as ftp:
+                ftp.connect(host, port, timeout=5)
+                ftp.login(USER, PASSWORD)
+                return
+        except OSError, ftplib.Error:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(1)
+
+
 @pytest.fixture(scope="module")
 def ftp_container() -> Iterator[tuple[str, int]]:
     if shutil.which("docker") is None:
         pytest.skip("docker not available")
     from testcontainers.core.container import DockerContainer
-    from testcontainers.core.waiting_utils import wait_for_logs
 
     try:
         container = (
@@ -33,7 +49,7 @@ def ftp_container() -> Iterator[tuple[str, int]]:
         for p in range(PASV_MIN, PASV_MAX + 1):
             container.with_bind_ports(p, p)
         container.start()
-        wait_for_logs(container, "passive_max_port", timeout=30)
+        _wait_for_login("127.0.0.1", 2121)
     except Exception as e:  # docker daemon unreachable / image unavailable
         pytest.skip(f"cannot start FTP container: {e}")
     try:

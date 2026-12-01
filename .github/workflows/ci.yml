@@ -59,4 +59,9 @@ jobs:
       - run: uv sync --frozen
       - name: Install Playwright Chromium
         run: uv run playwright install --with-deps chromium
+      - name: Show client versions
+        run: mariadb-dump --version && pg_dump --version
       - run: uv run pytest -m integration -ra
+        env:
+          # A skipped integration test (missing image, binary, Docker) fails the job.
+          DB_BACKUP_REQUIRE_INTEGRATION: "1"

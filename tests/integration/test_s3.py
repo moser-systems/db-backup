@@ -1,3 +1,4 @@
+import asyncio
 import shutil
 from collections.abc import AsyncIterator, Callable, Iterator
 
@@ -12,52 +13,84 @@ pytestmark = pytest.mark.integration
 BUCKET = "backups"
 
 
+SEAWEEDFS_IMAGE = "chrislusf/seaweedfs:4.56"
+ACCESS_KEY = "test-access"
+SECRET_KEY = "test-secret"
+
+
+def _endpoint(container: object) -> str:
+    host = container.get_container_host_ip()  # type: ignore[attr-defined]
+    port = container.get_exposed_port(8333)  # type: ignore[attr-defined]
+    return f"http://{host}:{port}"
+
+
+async def _wait_ready(endpoint: str, timeout: float = 60.0) -> None:
+    """Poll until the S3 gateway answers (SeaweedFS starts master, volume, filer and s3)."""
+    session = aioboto3.Session(
+        aws_access_key_id=ACCESS_KEY, aws_secret_access_key=SECRET_KEY, region_name="us-east-1"
+    )
+    deadline = asyncio.get_running_loop().time() + timeout
+    while True:
+        try:
+            async with session.client("s3", endpoint_url=endpoint) as c:
+                await c.list_buckets()
+                return
+        except Exception:
+            if asyncio.get_running_loop().time() > deadline:
+                raise
+            await asyncio.sleep(1)
+
+
 @pytest.fixture(scope="module")
-def minio() -> Iterator[object]:
+def s3_server() -> Iterator[str]:
+    """S3-compatible server (SeaweedFS; the minio/minio image is no longer published)."""
     if shutil.which("docker") is None:
         pytest.skip("docker not available")
-    from testcontainers.minio import MinioContainer
+    from testcontainers.core.container import DockerContainer
 
     try:
-        container = MinioContainer()
+        container = (
+            DockerContainer(SEAWEEDFS_IMAGE)
+            .with_command("server -s3 -dir=/data -ip.bind=0.0.0.0")
+            .with_exposed_ports(8333)
+        )
         container.start()
-    except Exception as e:  # docker daemon unreachable
-        pytest.skip(f"cannot start MinIO container: {e}")
+        endpoint = _endpoint(container)
+        asyncio.run(_wait_ready(endpoint))
+    except Exception as e:  # docker daemon unreachable / image unavailable
+        pytest.skip(f"cannot start S3 container: {e}")
     try:
-        yield container
+        yield endpoint
     finally:
         container.stop()
 
 
 @pytest.fixture
-async def s3_client(minio: object) -> AsyncIterator[object]:
-    cfg = minio.get_config()  # type: ignore[attr-defined]
+async def s3_client(s3_server: str) -> AsyncIterator[object]:
     session = aioboto3.Session(
-        aws_access_key_id=cfg["access_key"],
-        aws_secret_access_key=cfg["secret_key"],
+        aws_access_key_id=ACCESS_KEY,
+        aws_secret_access_key=SECRET_KEY,
         region_name="us-east-1",
     )
-    async with session.client("s3", endpoint_url=f"http://{cfg['endpoint']}") as c:
+    async with session.client("s3", endpoint_url=s3_server) as c:
         try:
             await c.create_bucket(Bucket=BUCKET)
-        except c.exceptions.BucketAlreadyOwnedByYou:
+        except c.exceptions.BucketAlreadyOwnedByYou, c.exceptions.BucketAlreadyExists:
             pass
         yield c
 
 
 @pytest.fixture
-def cfg_factory(minio: object, s3_client: object) -> Callable[[str], S3Target]:
-    cfg = minio.get_config()  # type: ignore[attr-defined]
-
+def cfg_factory(s3_server: str, s3_client: object) -> Callable[[str], S3Target]:
     def make(prefix: str) -> S3Target:
         return S3Target.model_validate(
             {
                 "type": "s3",
-                "endpoint": f"http://{cfg['endpoint']}",
+                "endpoint": s3_server,
                 "bucket": BUCKET,
                 "prefix": prefix,
-                "access_key": cfg["access_key"],
-                "secret_key": cfg["secret_key"],
+                "access_key": ACCESS_KEY,
+                "secret_key": SECRET_KEY,
             }
         )
 

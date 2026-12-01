@@ -10,9 +10,9 @@ defaults:
     keep_last: 3
 
 targets:
-  minio:
+  s3:
     type: s3
-    endpoint: http://minio:9000
+    endpoint: http://s3:8333
     bucket: db-backups
     access_key: ${S3_ACCESS_KEY}
     secret_key: ${S3_SECRET_KEY}
@@ -43,8 +43,8 @@ jobs:
   - name: mariadb-all
     server: mariadb
     databases: "*"
-    targets: [minio, local, ftp]
+    targets: [s3, local, ftp]
   - name: postgres-all
     server: postgres
     databases: "*"
-    targets: [minio, local, ftp]
+    targets: [s3, local, ftp]
