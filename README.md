@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/logo.svg" alt="db-backup logo" width="128" height="128">
+  <img src="src/db_backup/static/logo.svg" alt="db-backup logo" width="128" height="128">
 </p>
 
 <h1 align="center">db-backup</h1>

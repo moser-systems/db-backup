@@ -12,7 +12,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from db_backup import __version__
@@ -94,6 +94,12 @@ def _context(request: Request, now: datetime, **extra: Any) -> dict[str, Any]:
 
 def _sorted(entries: list[StatusEntryOut]) -> list[StatusEntryOut]:
     return sorted(entries, key=lambda e: (_SORT_ORDER[e.status], e.job, e.database, e.target))
+
+
+@router.get("/favicon.ico", include_in_schema=False)
+async def favicon() -> RedirectResponse:
+    """Browsers probe /favicon.ico regardless of the <link rel="icon">; serve the SVG logo."""
+    return RedirectResponse("/static/logo.svg", status_code=308)
 
 
 @router.get("/", response_class=HTMLResponse)

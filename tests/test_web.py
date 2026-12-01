@@ -109,3 +109,16 @@ async def test_tenant_controlled_names_are_html_escaped(tmp_path: Path) -> None:
                 html = (await c.get(url)).text
                 assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html, url
                 assert evil not in html, url
+
+
+async def test_logo_favicon_and_brand(client: httpx.AsyncClient) -> None:
+    html = (await client.get("/")).text
+    assert '<link rel="icon" type="image/svg+xml" href="/static/logo.svg">' in html
+    assert re.search(r'<a class="navbar-brand"[^>]*>\s*<img src="/static/logo.svg"', html)
+    logo = await client.get("/static/logo.svg")
+    assert logo.status_code == 200
+    assert logo.headers["content-type"].startswith("image/svg+xml")
+    assert logo.text.lstrip().startswith("<svg")
+    ico = await client.get("/favicon.ico", follow_redirects=False)
+    assert ico.status_code in (301, 302, 307, 308)
+    assert ico.headers["location"] == "/static/logo.svg"
