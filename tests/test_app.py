@@ -318,3 +318,42 @@ def test_json_formatter_exception() -> None:
 def test_import_does_not_configure_logging() -> None:
     root = logging.getLogger()
     assert not any(isinstance(h.formatter, cli.JsonFormatter) for h in root.handlers)
+
+
+async def test_job_runner_records_unexpected_run_job_exception(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import db_backup.app as app_mod
+
+    async def boom(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("unexpected: db-secret-host")
+
+    monkeypatch.setattr(app_mod, "run_job", boom)
+    cfg = config(tmp_path)
+    storages: dict[str, Storage] = {"nas": LocalStorage("nas", tmp_path / "nas")}
+    app = create_app(cfg, storages=storages, start_background=False)
+    async with app.router.lifespan_context(app), client_for(app) as client:
+        run = make_job_runner(lambda s: FakeDumper(), storages, app.state.state)
+        await run(cfg.resolved_jobs()[0])  # must not raise
+        body = (await client.get("/api/v1/status")).json()
+        assert [(e["status"], e["error"]) for e in body["entries"]] == [("failed", "dump_failed")]
+        assert "db-secret-host" not in (await client.get("/api/v1/status")).text
+
+
+async def test_job_runner_propagates_cancellation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import db_backup.app as app_mod
+
+    async def cancelled(*args: Any, **kwargs: Any) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(app_mod, "run_job", cancelled)
+    cfg = config(tmp_path)
+    storages: dict[str, Storage] = {"nas": LocalStorage("nas", tmp_path / "nas")}
+    app = create_app(cfg, storages=storages, start_background=False)
+    async with app.router.lifespan_context(app):
+        run = make_job_runner(lambda s: FakeDumper(), storages, app.state.state)
+        with pytest.raises(asyncio.CancelledError):
+            await run(cfg.resolved_jobs()[0])
+        assert app.state.state.snapshot(datetime.now(UTC)).job_failures == {}

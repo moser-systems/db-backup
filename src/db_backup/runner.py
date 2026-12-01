@@ -362,6 +362,11 @@ async def run_job(
         logger.error("discovery timed out", extra=log)
         await recorder.record_job_failure(job.name, ErrorCategory.TIMEOUT, clock())
         return
+    except Exception:
+        # Unexpected bug (e.g. odd OSError): visible as a job failure, details in the log.
+        logger.exception("discovery crashed", extra=log)
+        await recorder.record_job_failure(job.name, ErrorCategory.DISCOVERY_FAILED, clock())
+        return
 
     committed: list[DatabaseResult] = []
     for database in select_databases(available, job.databases, job.exclude):

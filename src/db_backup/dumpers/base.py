@@ -117,4 +117,5 @@ async def run_listing(argv: Sequence[str], env: dict[str, str]) -> list[str]:
         if category not in _DISCOVERY_CATEGORIES:
             category = ErrorCategory.DISCOVERY_FAILED
         raise DumpError(category, text)
-    return [line for line in stdout.decode().splitlines() if line.strip()]
+    # Lenient decode: an odd name must not crash discovery for the whole job.
+    return [line for line in stdout.decode(errors="replace").splitlines() if line.strip()]

@@ -52,7 +52,13 @@ def make_job_runner(
             logger.exception("job setup failed", extra={"job": job.name})
             await recorder.record_job_failure(job.name, ErrorCategory.DUMP_FAILED, utcnow())
             return
-        await run_job(job, dumper, targets, recorder)
+        try:
+            await run_job(job, dumper, targets, recorder)
+        except Exception:
+            # Unexpected bug escaping run_job: never leave the UI showing "ok".
+            # CancelledError (shutdown) is a BaseException and propagates.
+            logger.exception("job run crashed", extra={"job": job.name})
+            await recorder.record_job_failure(job.name, ErrorCategory.DUMP_FAILED, utcnow())
 
     return run
 

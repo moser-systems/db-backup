@@ -195,3 +195,8 @@ def test_invalid_database_names_rejected(name: str) -> None:
 @pytest.mark.parametrize("name", ["shop", "my-db", "my_db.v2", "datenbank-ü", "a=b", "x-"])
 def test_valid_database_names(name: str) -> None:
     assert is_valid_database_name(name)
+
+
+async def test_list_databases_tolerates_invalid_utf8(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_exec(0, b"shop\n\xff\xfe\n", b""))
+    assert await MariaDbDumper(server()).list_databases() == ["shop", "��"]

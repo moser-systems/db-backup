@@ -8,7 +8,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from db_backup.config import DbServer, Job, Retention
-from db_backup.dumpers.base import DumpError
 from db_backup.runner import DatabaseResult
 from db_backup.status import ErrorCategory
 from db_backup.storage.base import StorageError, StoredObject
@@ -56,7 +55,7 @@ class FakeDumper:
         *,
         server_type: str = "mariadb",
         databases: Sequence[str] = ("shop",),
-        list_error: DumpError | None = None,
+        list_error: Exception | None = None,
         argv: list[str] | None = None,
     ) -> None:
         self.server_type = server_type

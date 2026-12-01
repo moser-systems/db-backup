@@ -320,3 +320,13 @@ async def test_retention_is_bounded(tmp_path, monkeypatch, caplog):
     assert time.monotonic() - t0 < 5
     assert [[t.ok for t in r.targets] for r in recorder.results] == [[True]]
     assert "retention failed" in caplog.text
+
+
+async def test_unexpected_discovery_exception_recorded(tmp_path, caplog):
+    dumper = FakeDumper(list_error=RuntimeError("weird: db.example"))
+    recorder = RecordingRecorder()
+    job = make_job(databases="*")
+    await run_job(job, dumper, {"a": LocalStorage("a", tmp_path)}, recorder, clock=fixed_clock())
+    assert recorder.failures == [("main", ErrorCategory.DISCOVERY_FAILED, FIXED_NOW)]
+    assert recorder.results == [] and dumper.dumped == []
+    assert "discovery crashed" in caplog.text
