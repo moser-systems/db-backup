@@ -1,0 +1,50 @@
+# Config for deploy/docker-compose.yml: every job runs each minute for quick end-to-end testing.
+server:
+  listen: 0.0.0.0:8080
+  reconcile_interval: 1m
+  cache_path: /var/cache/db-backup/state.sqlite
+
+defaults:
+  schedule: "* * * * *"
+  retention:
+    keep_last: 3
+
+targets:
+  minio:
+    type: s3
+    endpoint: http://minio:9000
+    bucket: db-backups
+    access_key: ${S3_ACCESS_KEY}
+    secret_key: ${S3_SECRET_KEY}
+  local:
+    type: local
+    path: /var/backups/db-backup
+  ftp:
+    type: ftp
+    host: ftp
+    port: 21
+    path: /
+    user: backup
+    password: ${FTP_PASSWORD}
+
+servers:
+  mariadb:
+    type: mariadb
+    host: mariadb
+    user: root
+    password: ${MARIADB_PASSWORD}
+  postgres:
+    type: postgresql
+    host: postgres
+    user: postgres
+    password: ${POSTGRES_PASSWORD}
+
+jobs:
+  - name: mariadb-all
+    server: mariadb
+    databases: "*"
+    targets: [minio, local, ftp]
+  - name: postgres-all
+    server: postgres
+    databases: "*"
+    targets: [minio, local, ftp]

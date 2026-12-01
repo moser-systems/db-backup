@@ -1,0 +1,38 @@
+groups:
+  - name: db-backup
+    rules:
+      - alert: DbBackupMissing
+        expr: |
+          time() - dbbackup_last_success_timestamp_seconds
+            > on(job) group_left 1.5 * dbbackup_expected_interval_seconds
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No recent backup of {{ $labels.database }} (job {{ $labels.job }})"
+          description: >-
+            The last successful backup of database {{ $labels.database }} from job
+            {{ $labels.job }} to target {{ $labels.target }} is older than 1.5 times the
+            expected interval (or has never succeeded).
+
+      - alert: DbBackupFailed
+        expr: dbbackup_last_status == 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Backup of {{ $labels.database }} failed (job {{ $labels.job }})"
+          description: >-
+            The latest backup attempt of database {{ $labels.database }} from job
+            {{ $labels.job }} to target {{ $labels.target }} failed. See the db-backup UI
+            for the error category.
+
+      - alert: DbBackupDown
+        expr: up{job="db-backup"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "db-backup is down"
+          description: >-
+            Prometheus cannot scrape the db-backup server (job {{ $labels.job }}); no
+            backups are being made or monitored.
