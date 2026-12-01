@@ -112,6 +112,16 @@ class FtpStorage:
         except Exception:  # noqa: BLE001
             client.close()
 
+    def _size(self, key: str, info: Any) -> int:
+        """Size fact of a listing entry; a missing or invalid size is a StorageError."""
+        try:
+            size = int(info["size"])
+        except (KeyError, ValueError, TypeError) as e:
+            raise StorageError(f"ftp list failed: no usable size for {key!r}") from e
+        if size < 0:
+            raise StorageError(f"ftp list failed: no usable size for {key!r}")
+        return size
+
     def _full(self, key: str) -> PurePosixPath:
         p = PurePosixPath(key)
         if not key or p.is_absolute() or ".." in p.parts:
@@ -128,9 +138,11 @@ class FtpStorage:
         try:
             await client.make_directory(final.parent, parents=True)
             stream = await client.upload_stream(partial)
-        except _ERRORS as e:
-            await self.disconnect(client)
-            raise self.err("open", e) from e
+        except BaseException as e:
+            client.close()  # never leak the connection, even when cancelled
+            if isinstance(e, _ERRORS):
+                raise self.err("open", e) from e
+            raise
         return _FtpWriter(self, client, stream, final)
 
     async def list(self) -> list[StoredObject]:
@@ -140,13 +152,17 @@ class FtpStorage:
         except _ERRORS as e:
             raise self.err("connect", e) from e
         try:
-            if await client.exists(self._root):
-                async for path, info in client.list(self._root, recursive=True):
-                    if info.get("type") != "file" or path.name.endswith(PARTIAL):
-                        continue
-                    out.append(
-                        StoredObject(path.relative_to(self._root).as_posix(), int(info["size"]))
-                    )
+            # No exists() pre-check: it is wrong for "/" on servers without MLST.
+            async for path, info in client.list(self._root, recursive=True):
+                if info.get("type") != "file" or path.name.endswith(PARTIAL):
+                    continue
+                key = path.relative_to(self._root).as_posix()
+                out.append(StoredObject(key, self._size(key, info)))
+        except aioftp.StatusCodeError as e:
+            # 550 before anything was listed means the root does not exist yet.
+            if out or "550" not in {str(c) for c in e.received_codes}:
+                raise self.err("list", e) from e
+            return []
         except _ERRORS as e:
             raise self.err("list", e) from e
         finally:
