@@ -56,6 +56,21 @@ class Dumper(Protocol):
     def dump_command(self, database: str) -> tuple[list[str], dict[str, str]]: ...
 
 
+_FORBIDDEN_IN_NAME = frozenset("/\x00\n\r")
+
+
+def is_valid_database_name(name: str) -> bool:
+    """Whether ``name`` is safe to hand to the dump tools and to use in an object key.
+
+    Rejected: names starting with ``-`` (parsed as a dump-tool option), names with
+    ``/`` (would create keys retention/reconcile cannot see), NUL/newlines, and
+    empty/``.``/``..`` (invalid key segments). Shared by all engines.
+    """
+    if name in ("", ".", ".."):
+        return False
+    return not name.startswith("-") and not any(c in _FORBIDDEN_IN_NAME for c in name)
+
+
 def classify_stderr(stderr: str) -> ErrorCategory:
     for category, pattern in _PATTERNS:
         if pattern.search(stderr):

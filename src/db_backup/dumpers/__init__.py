@@ -6,6 +6,7 @@ from db_backup.dumpers.base import (
     Dumper,
     DumpError,
     classify_stderr,
+    is_valid_database_name,
     select_databases,
 )
 from db_backup.dumpers.mariadb import MariaDbDumper
@@ -18,6 +19,7 @@ __all__ = [
     "MariaDbDumper",
     "PostgresDumper",
     "classify_stderr",
+    "is_valid_database_name",
     "make_dumper",
     "select_databases",
 ]

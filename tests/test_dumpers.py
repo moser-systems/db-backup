@@ -16,7 +16,7 @@ from db_backup.dumpers import (
     make_dumper,
     select_databases,
 )
-from db_backup.dumpers.base import run_listing
+from db_backup.dumpers.base import is_valid_database_name, run_listing
 from db_backup.status import ErrorCategory
 
 
@@ -49,7 +49,7 @@ def test_pg_command() -> None:
     argv, env = PostgresDumper(server(type="postgresql", password="pw", port=5433)).dump_command(
         "shop"
     )
-    assert argv[0] == "pg_dump" and "--format=custom" in argv and "--dbname=shop" in argv
+    assert argv[0] == "pg_dump" and "--format=custom" in argv and "--dbname=dbname='shop'" in argv
     assert "--no-password" in argv and "--port=5433" in argv
     assert env["PGPASSWORD"] == "pw" and "pw" not in " ".join(argv)
 
@@ -161,3 +161,37 @@ async def test_run_listing_kills_child_on_cancel(tmp_path: Path) -> None:
     pid = int(pidfile.read_text())
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
+
+
+# --- database-name injection (option / conninfo) ---------------------------------
+
+
+@pytest.mark.parametrize(
+    "name, quoted",
+    [
+        ("shop", "shop"),
+        ("host=evil", "host=evil"),
+        ("postgresql://evil/x", "postgresql://evil/x"),
+        ("postgres://evil", "postgres://evil"),
+        ("it's", "it\\'s"),
+        ("back\\slash", "back\\\\slash"),
+        ("a b' host=evil", "a b\\' host=evil"),
+    ],
+)
+def test_pg_dbname_is_quoted_conninfo(name: str, quoted: str) -> None:
+    argv, _ = PostgresDumper(server(type="postgresql")).dump_command(name)
+    dbname = [a for a in argv if a.startswith("--dbname=")]
+    assert dbname == [f"--dbname=dbname='{quoted}'"]
+    assert "--host=db.example" in argv
+
+
+@pytest.mark.parametrize(
+    "name", ["-r", "--result-file=/tmp/x", "a/b", "a\nb", "a\x00b", "", ".", ".."]
+)
+def test_invalid_database_names_rejected(name: str) -> None:
+    assert not is_valid_database_name(name)
+
+
+@pytest.mark.parametrize("name", ["shop", "my-db", "my_db.v2", "datenbank-ü", "a=b", "x-"])
+def test_valid_database_names(name: str) -> None:
+    assert is_valid_database_name(name)

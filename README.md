@@ -96,7 +96,8 @@ missing variable is a startup error. Durations use `90s`, `30m`, `2h`, `1d` (or 
 | `timeout` | `defaults.timeout` | |
 
 System databases are always excluded: `information_schema`, `performance_schema`, `mysql`, `sys`,
-`template0`, `template1`. A scheduled run is skipped if the previous run of the same job is still
+`template0`, `template1`. Database names that start with `-` or contain `/`, NUL or a
+newline (and `.`/`..`) are never passed to the dump tools; they are reported as `dump_failed`. A scheduled run is skipped if the previous run of the same job is still
 going; missed runs are not caught up.
 
 ### Secrets and environment

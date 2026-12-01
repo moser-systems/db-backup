@@ -19,7 +19,13 @@ from typing import Literal, Protocol, cast
 
 from db_backup.compress import Compressor, make_compressor
 from db_backup.config import Job
-from db_backup.dumpers.base import Dumper, DumpError, classify_stderr, select_databases
+from db_backup.dumpers.base import (
+    Dumper,
+    DumpError,
+    classify_stderr,
+    is_valid_database_name,
+    select_databases,
+)
 from db_backup.naming import backup_key, extension_for, parse_backup_key
 from db_backup.status import ErrorCategory
 from db_backup.storage.base import Storage, Writer
@@ -184,6 +190,13 @@ async def backup_database(
 ) -> DatabaseResult:
     started = clock()
     log = {"job": job.name, "database": database}
+    if not is_valid_database_name(database):
+        # Never hand it to the dump tool (option injection) or build a key from it.
+        logger.error("invalid database name; not dumped", extra=log)
+        targets = [
+            TargetResult(t, False, None, None, ErrorCategory.DUMP_FAILED) for t in job.targets
+        ]
+        return DatabaseResult(job.name, database, started, clock(), targets)
     ext = extension_for(dumper.server_type, job.compression)
     key = backup_key(job.name, database, started, ext)
     kind = "none" if dumper.server_type == "postgresql" else job.compression

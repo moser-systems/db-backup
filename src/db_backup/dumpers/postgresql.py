@@ -6,6 +6,11 @@ from db_backup.dumpers.base import run_listing
 _LIST_SQL = "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate"
 
 
+def _quote_conninfo(value: str) -> str:
+    """Escape a value for a single-quoted libpq conninfo string."""
+    return value.replace("\\", "\\\\").replace("'", "\\'")
+
+
 class PostgresDumper:
     server_type = "postgresql"
 
@@ -35,5 +40,8 @@ class PostgresDumper:
         return await run_listing(argv, self._env())
 
     def dump_command(self, database: str) -> tuple[list[str], dict[str, str]]:
-        argv = ["pg_dump", *self._connection_args(), "--format=custom", f"--dbname={database}"]
+        # Always pass a quoted conninfo: a bare name containing "=" or starting with
+        # "postgresql://" would itself be parsed as a conninfo and could override --host.
+        dbname = f"--dbname=dbname='{_quote_conninfo(database)}'"
+        argv = ["pg_dump", *self._connection_args(), "--format=custom", dbname]
         return argv, self._env()

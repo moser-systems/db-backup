@@ -230,3 +230,28 @@ async def test_run_job_records_each_database(tmp_path):
     assert [r.database for r in recorder.results] == ["a", "b"]
     assert all(t.ok for r in recorder.results for t in r.targets)
     assert recorder.failures == []
+
+
+async def test_invalid_database_name_recorded_as_dump_failed(tmp_path, caplog):
+    dumper = FakeDumper("print('x')", databases=("--result-file=/tmp/x", "a/b", "shop"))
+    recorder = RecordingRecorder()
+    job = make_job(databases="*")
+    await run_job(job, dumper, {"a": LocalStorage("a", tmp_path)}, recorder, clock=fixed_clock())
+    assert dumper.dumped == ["shop"]  # never handed to the dump tool
+    by_db = {r.database: [(t.ok, t.error) for t in r.targets] for r in recorder.results}
+    assert by_db == {
+        "--result-file=/tmp/x": [(False, ErrorCategory.DUMP_FAILED)],
+        "a/b": [(False, ErrorCategory.DUMP_FAILED)],
+        "shop": [(True, None)],
+    }
+    assert files(tmp_path) == {"main/shop/shop-20261201T020000Z.sql.gz"}
+    assert "invalid database name" in caplog.text
+
+
+async def test_backup_database_rejects_option_like_name(tmp_path):
+    dumper = FakeDumper("print('x')")
+    result = await backup_database(
+        make_job(), "-r", dumper, {"a": LocalStorage("a", tmp_path)}, clock=fixed_clock()
+    )
+    assert [(t.ok, t.error) for t in result.targets] == [(False, ErrorCategory.DUMP_FAILED)]
+    assert dumper.dumped == [] and files(tmp_path) == set()
