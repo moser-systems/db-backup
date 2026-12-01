@@ -58,7 +58,7 @@ def s3_server() -> Iterator[str]:
         endpoint = _endpoint(container)
         asyncio.run(_wait_ready(endpoint))
     except Exception as e:  # docker daemon unreachable / image unavailable
-        pytest.skip(f"cannot start S3 container: {e}")
+        pytest.skip(f"cannot start S3 container: {e!r}")
     try:
         yield endpoint
     finally:

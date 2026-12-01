@@ -25,7 +25,7 @@ def _wait_for_login(host: str, port: int, timeout: float = 60.0) -> None:
                 ftp.connect(host, port, timeout=5)
                 ftp.login(USER, PASSWORD)
                 return
-        except OSError, ftplib.Error:
+        except OSError, EOFError, ftplib.Error:  # EOFError: port open, vsftpd not up yet
             if time.monotonic() > deadline:
                 raise
             time.sleep(1)
@@ -51,7 +51,7 @@ def ftp_container() -> Iterator[tuple[str, int]]:
         container.start()
         _wait_for_login("127.0.0.1", 2121)
     except Exception as e:  # docker daemon unreachable / image unavailable
-        pytest.skip(f"cannot start FTP container: {e}")
+        pytest.skip(f"cannot start FTP container: {e!r}")
     try:
         yield "127.0.0.1", 2121
     finally:
