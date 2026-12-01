@@ -1,0 +1,151 @@
+"""S3-compatible object storage (multipart streaming uploads)."""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+import aioboto3
+from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
+
+from db_backup.config import S3Target
+from db_backup.storage.base import StorageError, StoredObject, Writer
+
+PART_SIZE = 8 * 1024 * 1024
+PARTIAL = ".partial"
+
+
+def _err(op: str, e: Exception) -> StorageError:
+    # Only the exception text; credentials never appear in botocore messages.
+    return StorageError(f"s3 {op} failed: {e}")
+
+
+class _S3Writer:
+    def __init__(self, storage: S3Storage, key: str) -> None:
+        self._s = storage
+        self._key = key
+        self._buf = bytearray()
+        self._size = 0
+        self._upload_id: str | None = None
+        self._parts: list[dict[str, Any]] = []
+        self._done = False
+
+    async def _upload_part(self, c: Any, data: bytes) -> None:
+        if self._upload_id is None:
+            r = await c.create_multipart_upload(Bucket=self._s.bucket, Key=self._key)
+            self._upload_id = r["UploadId"]
+        number = len(self._parts) + 1
+        r = await c.upload_part(
+            Bucket=self._s.bucket,
+            Key=self._key,
+            UploadId=self._upload_id,
+            PartNumber=number,
+            Body=data,
+        )
+        self._parts.append({"ETag": r["ETag"], "PartNumber": number})
+
+    async def write(self, data: bytes) -> None:
+        self._buf += data
+        self._size += len(data)
+        if len(self._buf) < PART_SIZE:
+            return
+        try:
+            async with self._s.client() as c:
+                while len(self._buf) >= PART_SIZE:
+                    part = bytes(self._buf[:PART_SIZE])
+                    del self._buf[:PART_SIZE]
+                    await self._upload_part(c, part)
+        except (ClientError, BotoCoreError) as e:
+            raise _err("write", e) from e
+
+    async def commit(self) -> int:
+        try:
+            async with self._s.client() as c:
+                if self._upload_id is None:
+                    await c.put_object(Bucket=self._s.bucket, Key=self._key, Body=bytes(self._buf))
+                else:
+                    if self._buf:
+                        await self._upload_part(c, bytes(self._buf))
+                    await c.complete_multipart_upload(
+                        Bucket=self._s.bucket,
+                        Key=self._key,
+                        UploadId=self._upload_id,
+                        MultipartUpload={"Parts": self._parts},
+                    )
+        except (ClientError, BotoCoreError) as e:
+            raise _err("commit", e) from e
+        self._done = True
+        self._buf = bytearray()
+        return self._size
+
+    async def abort(self) -> None:
+        if self._done:
+            return
+        self._done = True
+        self._buf = bytearray()
+        if self._upload_id is None:
+            return
+        try:
+            async with self._s.client() as c:
+                await c.abort_multipart_upload(
+                    Bucket=self._s.bucket, Key=self._key, UploadId=self._upload_id
+                )
+        except (ClientError, BotoCoreError) as e:
+            raise _err("abort", e) from e
+
+
+class S3Storage:
+    def __init__(self, name: str, cfg: S3Target) -> None:
+        self.name = name
+        self.bucket = cfg.bucket
+        prefix = cfg.prefix
+        self._prefix = prefix if not prefix or prefix.endswith("/") else prefix + "/"
+        self._endpoint = cfg.endpoint
+        self._region = cfg.region
+        self._session = aioboto3.Session(
+            aws_access_key_id=cfg.access_key.get_secret_value(),
+            aws_secret_access_key=cfg.secret_key.get_secret_value(),
+            region_name=cfg.region,
+        )
+
+    @asynccontextmanager
+    async def client(self) -> AsyncIterator[Any]:
+        async with self._session.client(
+            "s3",
+            endpoint_url=self._endpoint,
+            config=Config(s3={"addressing_style": "path"}),
+        ) as c:
+            yield c
+
+    def _full(self, key: str) -> str:
+        if not key or key.startswith("/") or ".." in key.split("/"):
+            raise StorageError("invalid key")
+        return self._prefix + key
+
+    async def open_writer(self, key: str) -> Writer:
+        return _S3Writer(self, self._full(key))
+
+    async def list(self) -> list[StoredObject]:
+        out: list[StoredObject] = []
+        try:
+            async with self.client() as c:
+                paginator = c.get_paginator("list_objects_v2")
+                async for page in paginator.paginate(Bucket=self.bucket, Prefix=self._prefix):
+                    for obj in page.get("Contents", []):
+                        k = obj["Key"][len(self._prefix) :]
+                        if k and not k.endswith(PARTIAL):
+                            out.append(StoredObject(k, obj["Size"]))
+        except (ClientError, BotoCoreError) as e:
+            raise _err("list", e) from e
+        return sorted(out, key=lambda o: o.key)
+
+    async def delete(self, key: str) -> None:
+        full = self._full(key)
+        try:
+            async with self.client() as c:
+                await c.delete_object(Bucket=self.bucket, Key=full)
+        except (ClientError, BotoCoreError) as e:
+            raise _err("delete", e) from e
+
+    async def close(self) -> None:
+        return None
