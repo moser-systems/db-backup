@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}{{ t("notfound.title") }} – {{ t("app.title") }}{% endblock %}
+{% block content %}
+<div class="empty">
+  <p class="empty-title">404 – {{ t("notfound.job") }}</p>
+  <div class="empty-action"><a class="btn btn-primary" href="/">{{ t("notfound.back") }}</a></div>
+</div>
+{% endblock %}

@@ -171,6 +171,11 @@ All endpoints are read-only (other methods return 405).
 | `/healthz` | `200 {"status":"ok"}`, or 503 if the scheduler is not alive |
 | `/metrics` | Prometheus metrics |
 
+The UI is available in English and German. The language comes from `?lang=en|de` (remembered
+in a cookie), otherwise from the browser's `Accept-Language`, otherwise English. A switcher
+offers System / Light / Dark mode; the default follows the operating system and the choice is
+stored in the browser (`localStorage`).
+
 Statuses: `ok`, `overdue` (last success older than 1.5 x the expected interval, or never
 succeeded), `failed`, `unknown` (nothing known yet: shown while the cache is being rebuilt, and
 during a startup grace period for entries with no success and no attempt; see below). Error categories: `auth_failed`,

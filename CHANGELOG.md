@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Web UI in English and German: language from `?lang=`, a remembered choice (cookie) or the
+  browser's `Accept-Language`, English by default; EN/DE switcher in the navbar.
+- Light and dark mode with a System / Light / Dark switcher; defaults to the system setting.
+
+### Changed
+
+- The web UI defaults to English (previously German only).
+
 ## [0.1.1] - 2026-12-01
 
 ### Added

@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Request
@@ -18,6 +19,7 @@ from fastapi.templating import Jinja2Templates
 from db_backup import __version__
 from db_backup.api import JobDetail, RunOut, StatusEntryOut, job_summary, status_response
 from db_backup.config import AppConfig
+from db_backup.i18n import COOKIE, LANGS, Translator, negotiate
 from db_backup.scheduler import Scheduler
 from db_backup.state import StateService
 from db_backup.status import Status
@@ -30,24 +32,6 @@ _SORT_ORDER = {Status.FAILED: 0, Status.OVERDUE: 1, Status.UNKNOWN: 2, Status.OK
 _UNITS = ("B", "KiB", "MiB", "GiB", "TiB", "PiB")
 
 router = APIRouter()
-
-
-def relative(dt: datetime | None, now: datetime) -> str:
-    """German relative time: "vor 2 h", "in 4 h", "nie" for None."""
-    if dt is None:
-        return "nie"
-    seconds = int((now - dt).total_seconds())
-    prefix = "vor" if seconds >= 0 else "in"
-    seconds = abs(seconds)
-    if seconds < 60:
-        text = f"{seconds} s"
-    elif seconds < 3600:
-        text = f"{seconds // 60} min"
-    elif seconds < 86400:
-        text = f"{seconds // 3600} h"
-    else:
-        text = f"{seconds // 86400} d"
-    return f"{prefix} {text}"
 
 
 def filesize(n: int | None) -> str:
@@ -73,7 +57,6 @@ def duration(seconds: float) -> str:
 
 def make_templates() -> Jinja2Templates:
     templates = Jinja2Templates(directory=TEMPLATES_DIR)
-    templates.env.filters["relative"] = relative
     templates.env.filters["filesize"] = filesize
     templates.env.filters["duration"] = duration
     return templates
@@ -82,14 +65,45 @@ def make_templates() -> Jinja2Templates:
 templates = make_templates()
 
 
+def _lang(request: Request) -> str:
+    return negotiate(
+        query=request.query_params.get("lang"),
+        cookie=request.cookies.get(COOKIE),
+        accept_language=request.headers.get("accept-language"),
+    )
+
+
+def _lang_url(request: Request, lang: str) -> str:
+    """Current page's query string with ``lang`` replaced (keeps e.g. the status filter)."""
+    params = [(k, v) for k, v in request.query_params.multi_items() if k != "lang"]
+    return "?" + urlencode([*params, ("lang", lang)])
+
+
 def _context(request: Request, now: datetime, **extra: Any) -> dict[str, Any]:
     config: AppConfig = request.app.state.config
     tz = ZoneInfo(config.server.timezone)
+    tr = Translator(_lang(request))
+    return {
+        "version": __version__,
+        "now": now,
+        "lang": tr.lang,
+        "langs": LANGS,
+        "lang_url": lambda lang: _lang_url(request, lang),
+        "t": tr.t,
+        "rel": tr.relative,
+        "local": lambda dt: tr.local(dt, tz),
+        **extra,
+    }
 
-    def local(dt: datetime | None) -> str:
-        return "" if dt is None else dt.astimezone(tz).strftime("%d.%m.%Y %H:%M:%S %Z")
 
-    return {"version": __version__, "now": now, "local": local, **extra}
+def _render(
+    request: Request, name: str, ctx: dict[str, Any], status_code: int = 200
+) -> HTMLResponse:
+    response = templates.TemplateResponse(request, name, ctx, status_code=status_code)
+    chosen = request.query_params.get("lang")
+    if chosen in LANGS:  # explicit switch: remember it
+        response.set_cookie(COOKIE, chosen, max_age=365 * 86400, samesite="lax", httponly=True)
+    return response
 
 
 def _sorted(entries: list[StatusEntryOut]) -> list[StatusEntryOut]:
@@ -115,23 +129,17 @@ async def index(request: Request, status: str | None = None) -> HTMLResponse:
         entries=_sorted(entries),
         active=wanted.value if wanted else None,
     )
-    return templates.TemplateResponse(request, "index.html", ctx)
+    return _render(request, "index.html", ctx)
 
 
 @router.get("/jobs/{name}", response_class=HTMLResponse)
 async def job_page(name: str, request: Request) -> HTMLResponse:
     state: StateService = request.app.state.state
     job = next((j for j in state.jobs if j.name == name), None)
-    if job is None:
-        return HTMLResponse(
-            "<!doctype html><html lang='de'><head><meta charset='utf-8'>"
-            "<title>Nicht gefunden</title></head><body>"
-            "<h1>404 – Job nicht gefunden</h1><p><a href='/'>Zur Übersicht</a></p>"
-            "</body></html>",
-            status_code=404,
-        )
-    config: AppConfig = request.app.state.config
     now = state.clock()
+    if job is None:
+        return _render(request, "404.html", _context(request, now), status_code=404)
+    config: AppConfig = request.app.state.config
     scheduler: Scheduler = request.app.state.scheduler
     summary = job_summary(job, scheduler, tz=ZoneInfo(config.server.timezone), now=now)
     entries = [StatusEntryOut.of(e) for e in state.snapshot(now).entries if e.job == name]
@@ -139,4 +147,4 @@ async def job_page(name: str, request: Request) -> HTMLResponse:
     detail = JobDetail(
         **summary.model_dump(), entries=_sorted(entries), history=[RunOut.of(r) for r in history]
     )
-    return templates.TemplateResponse(request, "job.html", _context(request, now, job=detail))
+    return _render(request, "job.html", _context(request, now, job=detail))

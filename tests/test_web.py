@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -10,7 +9,7 @@ from fastapi import FastAPI
 from db_backup.app import create_app
 from db_backup.config import AppConfig
 from db_backup.state import StateService
-from db_backup.web import filesize, relative
+from db_backup.web import filesize
 from tests import test_api
 from tests.test_state import result
 
@@ -27,7 +26,7 @@ def rows(html: str) -> list[str]:
 async def test_index_lists_entries_and_counts(app: FastAPI, client: httpx.AsyncClient) -> None:
     r = await client.get("/")
     assert r.status_code == 200
-    assert "Fehler" in r.text
+    assert "Failed" in r.text  # English by default
     assert 'href="/jobs/j"' in r.text
     # The fixture's newer job-level failure overrides entry errors, so the index
     # shows connection_failed; the per-run auth_failed shows in the job history.
@@ -52,9 +51,10 @@ async def test_filter_by_status(client: httpx.AsyncClient) -> None:
 
 
 async def test_rebuild_banner(app: FastAPI, client: httpx.AsyncClient) -> None:
-    assert "Status wird ermittelt" not in (await client.get("/")).text
+    assert "Determining status" not in (await client.get("/")).text
     app.state.state.rebuilding = True
-    assert "Status wird ermittelt" in (await client.get("/")).text
+    assert "Determining status" in (await client.get("/")).text
+    assert "Status wird ermittelt" in (await client.get("/?lang=de")).text
 
 
 async def test_job_page_history(client: httpx.AsyncClient) -> None:
@@ -78,13 +78,7 @@ async def test_assets_local(client: httpx.AsyncClient) -> None:
     assert (await client.get("/static/tabler/tabler.min.js")).status_code == 200
 
 
-def test_relative_and_filesize() -> None:
-    now = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
-    assert relative(now - timedelta(hours=2), now) == "vor 2 h"
-    assert relative(now - timedelta(minutes=5), now) == "vor 5 min"
-    assert relative(now - timedelta(days=3), now) == "vor 3 d"
-    assert relative(now + timedelta(hours=4), now) == "in 4 h"
-    assert relative(None, now) == "nie"
+def test_filesize() -> None:
     assert filesize(1_288_490_189) == "1.2 GiB"
     assert filesize(512) == "512 B"
 
@@ -122,3 +116,62 @@ async def test_logo_favicon_and_brand(client: httpx.AsyncClient) -> None:
     ico = await client.get("/favicon.ico", follow_redirects=False)
     assert ico.status_code in (301, 302, 307, 308)
     assert ico.headers["location"] == "/static/logo.svg"
+
+
+def html_lang(html: str) -> str:
+    m = re.search(r'<html lang="(\w+)"', html)
+    assert m, html[:200]
+    return m.group(1)
+
+
+async def test_language_defaults_to_english(client: httpx.AsyncClient) -> None:
+    r = await client.get("/")
+    assert html_lang(r.text) == "en"
+    assert "Last success" in r.text and "Letzter Erfolg" not in r.text
+
+
+async def test_language_from_accept_language(client: httpx.AsyncClient) -> None:
+    r = await client.get("/", headers={"Accept-Language": "de-CH,de;q=0.9,en;q=0.8"})
+    assert html_lang(r.text) == "de"
+    assert "Letzter Erfolg" in r.text and "Fehler" in r.text
+    assert "set-cookie" not in r.headers  # nothing chosen explicitly, nothing stored
+
+
+async def test_language_switch_is_remembered(client: httpx.AsyncClient) -> None:
+    r = await client.get("/jobs/j?lang=de")
+    assert html_lang(r.text) == "de"
+    assert "Historie" in r.text
+    cookie = r.headers["set-cookie"]
+    assert cookie.startswith("lang=de;") and "samesite=lax" in cookie.lower()
+    # The cookie now wins over the browser preference.
+    r = await client.get("/", headers={"Accept-Language": "en"})
+    assert html_lang(r.text) == "de"
+    r = await client.get("/?lang=en")
+    assert html_lang(r.text) == "en" and "History" not in r.text
+
+
+async def test_language_switcher_keeps_filter(client: httpx.AsyncClient) -> None:
+    html = (await client.get("/?status=failed")).text
+    assert 'href="?status=failed&amp;lang=de"' in html
+    assert 'href="?status=failed&amp;lang=en"' in html
+
+
+async def test_not_found_page_localized(client: httpx.AsyncClient) -> None:
+    r = await client.get("/jobs/nope?lang=de")
+    assert r.status_code == 404
+    assert "Job nicht gefunden" in r.text
+    r = await client.get("/jobs/nope?lang=en")
+    assert r.status_code == 404
+    assert "Job not found" in r.text
+
+
+async def test_theme_switcher_defaults_to_system(client: httpx.AsyncClient) -> None:
+    html = (await client.get("/")).text
+    assert '<meta name="color-scheme" content="light dark">' in html
+    # Inline script (no external resource) applies the stored or system theme before CSS loads.
+    head = html.split("</head>")[0]
+    assert "prefers-color-scheme: dark" in head and "data-bs-theme" in head
+    assert head.index("prefers-color-scheme") < head.index("tabler.min.css")
+    assert '|| "system"' in head
+    for choice in ("system", "light", "dark"):
+        assert f'data-theme-choice="{choice}"' in html

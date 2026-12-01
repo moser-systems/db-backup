@@ -1,20 +1,61 @@
 <!doctype html>
-<html lang="de">
+<html lang="{{ lang }}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="refresh" content="60">
-  <title>{% block title %}DB Backups{% endblock %}</title>
+  <meta name="color-scheme" content="light dark">
+  <title>{% block title %}{{ t("app.title") }}{% endblock %}</title>
+  <script>
+    // Theme: stored choice ("system" | "light" | "dark"), default "system" = follow the OS.
+    // Runs before the stylesheet so the page never flashes in the wrong theme.
+    (function () {
+      var key = "db-backup-theme";
+      var media = window.matchMedia("(prefers-color-scheme: dark)");
+      var choice = localStorage.getItem(key) || "system";
+      function apply() {
+        var dark = choice === "dark" || (choice === "system" && media.matches);
+        document.documentElement.setAttribute("data-bs-theme", dark ? "dark" : "light");
+        document.documentElement.setAttribute("data-theme-pref", choice);
+      }
+      apply();
+      media.addEventListener("change", function () { if (choice === "system") apply(); });
+      window.dbBackupSetTheme = function (value) {
+        choice = value;
+        localStorage.setItem(key, value);
+        apply();
+      };
+    })();
+  </script>
   <link rel="icon" type="image/svg+xml" href="/static/logo.svg">
   <link rel="stylesheet" href="/static/tabler/tabler.min.css">
+  <style>
+    [data-theme-pref="system"] [data-theme-choice="system"],
+    [data-theme-pref="light"] [data-theme-choice="light"],
+    [data-theme-pref="dark"] [data-theme-choice="dark"] { background: var(--tblr-primary); color: #fff; }
+  </style>
 </head>
 <body>
 <div class="page">
   <header class="navbar navbar-expand-md d-print-none">
     <div class="container-xl">
       <a class="navbar-brand" href="/">
-        <img src="/static/logo.svg" alt="" width="32" height="32" class="me-2">DB Backups
+        <img src="/static/logo.svg" alt="" width="32" height="32" class="me-2">{{ t("app.title") }}
       </a>
+      <div class="navbar-nav flex-row order-md-last gap-2">
+        <div class="btn-group btn-group-sm" role="group" aria-label="{{ t('theme.label') }}">
+          {% for choice in ["system", "light", "dark"] %}
+          <button type="button" class="btn" data-theme-choice="{{ choice }}"
+                  onclick="dbBackupSetTheme('{{ choice }}')">{{ t("theme." ~ choice) }}</button>
+          {% endfor %}
+        </div>
+        <div class="btn-group btn-group-sm" role="group" aria-label="{{ t('app.language') }}">
+          {% for code in langs %}
+          <a class="btn{% if code == lang %} btn-primary{% endif %}" href="{{ lang_url(code) }}"
+             hreflang="{{ code }}"{% if code == lang %} aria-current="true"{% endif %}>{{ code | upper }}</a>
+          {% endfor %}
+        </div>
+      </div>
     </div>
   </header>
   <div class="page-wrapper">
@@ -25,7 +66,7 @@
     </div>
     <footer class="footer footer-transparent d-print-none">
       <div class="container-xl text-secondary">
-        db-backup {{ version }} &middot; Stand: {{ local(now) }}
+        db-backup {{ version }} &middot; {{ t("app.as_of") }}: {{ local(now) }}
       </div>
     </footer>
   </div>
