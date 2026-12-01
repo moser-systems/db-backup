@@ -23,7 +23,7 @@ targets:
     type: ftp
     host: ftp
     port: 21
-    path: /
+    path: /ftp/backup # user home in delfer/alpine-ftp-server (users are not chrooted)
     user: backup
     password: ${FTP_PASSWORD}
 

@@ -12,6 +12,7 @@ pytestmark = pytest.mark.integration
 
 USER = "backup"
 PASSWORD = "backup-pw"
+HOME = f"/ftp/{USER}"  # delfer/alpine-ftp-server default home
 PASV_MIN = 21100
 PASV_MAX = 21110
 
@@ -63,8 +64,10 @@ def cfg_factory(ftp_container: tuple[str, int]) -> Callable[[str], FtpTarget]:
     host, port = ftp_container
 
     def make(path: str) -> FtpTarget:
+        # The image does not chroot users: "/" is the container root (not writable), so every
+        # test root lives below the user's home.
         return FtpTarget.model_validate(
-            {"type": "ftp", "host": host, "port": port, "path": path, "user": USER,
+            {"type": "ftp", "host": host, "port": port, "path": f"{HOME}{path}", "user": USER,
              "password": PASSWORD}
         )  # fmt: skip
 
