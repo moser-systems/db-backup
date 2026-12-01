@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-01
+
 ### Added
 
 - Web UI in English and German: language from `?lang=`, a remembered choice (cookie) or the
@@ -61,6 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Database names from discovery are validated and passed to `pg_dump` as a quoted conninfo value,
   so a crafted database name cannot redirect the connection or inject client options.
 
-[Unreleased]: https://github.com/moser-systems/db-backup/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/moser-systems/db-backup/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/moser-systems/db-backup/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/moser-systems/db-backup/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/moser-systems/db-backup/releases/tag/v0.1.0

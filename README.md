@@ -37,7 +37,7 @@ Run the published image with your config and secrets:
 docker run -d --name db-backup -p 8080:8080 \
   -v "$PWD/config.yaml:/etc/db-backup/config.yaml:ro" \
   --env-file .env \
-  ghcr.io/moser-systems/db-backup:0.1.1
+  ghcr.io/moser-systems/db-backup:0.2.0
 ```
 
 Start from [`deploy/config.example.yaml`](deploy/config.example.yaml) and
