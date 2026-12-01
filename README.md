@@ -283,3 +283,7 @@ uv run ruff check . && uv run mypy src
   Actions, Docker images) are automerged once CI is green; major updates and Python
   interpreter/base-image bumps wait for review. Automerge requires "Allow auto-merge" in the
   repository settings and branch protection on `main` with the CI checks marked as required.
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
