@@ -14,6 +14,8 @@ from db_backup.status import ErrorCategory
 from db_backup.storage.base import StorageError, StoredObject
 
 FIXED_NOW = datetime(2026, 12, 1, 2, 0, 0, tzinfo=UTC)
+# StateService ``started_at`` whose startup grace period is long over at FIXED_NOW.
+GRACE_OVER = FIXED_NOW - timedelta(days=30)
 
 
 def fixed_clock(now: datetime = FIXED_NOW) -> Any:

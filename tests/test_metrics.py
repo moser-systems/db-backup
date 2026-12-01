@@ -14,7 +14,7 @@ from db_backup.config import Job
 from db_backup.metrics import Metrics
 from db_backup.state import StateService
 from db_backup.status import ErrorCategory
-from tests.fakes import FIXED_NOW, fixed_clock, make_job
+from tests.fakes import FIXED_NOW, GRACE_OVER, fixed_clock, make_job
 from tests.test_state import result
 
 TZ = ZoneInfo("Europe/Zurich")
@@ -29,7 +29,7 @@ async def cache(tmp_path: Path) -> AsyncIterator[Cache]:
 
 async def make(cache: Cache, *jobs_: Job) -> tuple[StateService, Metrics]:
     jobs = list(jobs_) or [make_job(name="j", targets=("nas",))]
-    state = StateService(cache, jobs, TZ, clock=fixed_clock())
+    state = StateService(cache, jobs, TZ, clock=fixed_clock(), started_at=GRACE_OVER)
     await state.load()
     return state, Metrics(state, "1.2.3")
 
@@ -128,3 +128,10 @@ async def test_instances_have_separate_registries(cache: Cache) -> None:
     _, m2 = await make(cache)
     m1.inc_skipped("j")
     assert 'dbbackup_skipped_runs_total{job="j"} 0.0' in scrape(m2)
+
+
+async def test_new_entry_not_exported_during_grace(cache: Cache) -> None:
+    state = StateService(cache, [make_job(name="j", targets=("nas",))], TZ, clock=fixed_clock())
+    await state.load()
+    text = generate_latest(Metrics(state, "1.0").registry).decode()
+    assert "dbbackup_last_success_timestamp_seconds{" not in text

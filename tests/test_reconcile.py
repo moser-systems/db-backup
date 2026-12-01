@@ -16,7 +16,7 @@ from db_backup.state import StateService
 from db_backup.status import Status
 from db_backup.storage.base import Storage, StoredObject
 from db_backup.storage.local import LocalStorage
-from tests.fakes import FIXED_NOW, FailingListStorage, fixed_clock, make_job
+from tests.fakes import FIXED_NOW, GRACE_OVER, FailingListStorage, fixed_clock, make_job
 from tests.test_state import result
 
 TZ = ZoneInfo("Europe/Zurich")
@@ -48,7 +48,7 @@ async def test_reconcile_restores_and_nulls(cache: Cache, tmp_path: Path) -> Non
     put(root, backup_key("other", "shop", T2, "sql.zst"))  # job not configured
     storages: dict[str, Storage] = {"nas": LocalStorage("nas", root)}
     jobs = [make_job(name="j", targets=("nas",))]
-    state = StateService(cache, jobs, TZ, clock=fixed_clock())
+    state = StateService(cache, jobs, TZ, clock=fixed_clock(), started_at=GRACE_OVER)
 
     scanned = await reconcile(jobs, storages, cache, clock=fixed_clock())
     assert scanned == {"nas"}

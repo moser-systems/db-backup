@@ -135,15 +135,16 @@ All endpoints are read-only (other methods return 405).
 | `/healthz` | `200 {"status":"ok"}`, or 503 if the scheduler is not alive |
 | `/metrics` | Prometheus metrics |
 
-Statuses: `ok`, `overdue` (last success older than 1.5 x the expected interval), `failed`,
-`unknown` (shown while the cache is being rebuilt). Error categories: `auth_failed`,
+Statuses: `ok`, `overdue` (last success older than 1.5 x the expected interval, or never
+succeeded), `failed`, `unknown` (nothing known yet: shown while the cache is being rebuilt, and
+during a startup grace period for entries with no success and no attempt; see below). Error categories: `auth_failed`,
 `connection_failed`, `not_found`, `dump_failed`, `upload_failed`, `timeout`, `discovery_failed`.
 
 ## Metrics
 
 | Metric | Labels | Meaning |
 |---|---|---|
-| `dbbackup_last_success_timestamp_seconds` | job, database, target | Start of the newest successful backup; `0` = never succeeded; not exported while status is unknown |
+| `dbbackup_last_success_timestamp_seconds` | job, database, target | Start of the newest successful backup; `0` = never succeeded; not exported while status is `unknown` |
 | `dbbackup_last_attempt_timestamp_seconds` | job, database, target | Start of the newest attempt |
 | `dbbackup_last_status` | job, database, target | 1 = ok, 0 = last attempt failed |
 | `dbbackup_last_size_bytes` | job, database, target | Size of the newest successful backup |
@@ -155,6 +156,14 @@ Statuses: `ok`, `overdue` (last success older than 1.5 x the expected interval),
 | `dbbackup_cache_rebuilding` | | 1 while the cache is rebuilt from storage |
 | `dbbackup_last_reconcile_timestamp_seconds` | | Last completed storage scan |
 | `dbbackup_build_info` | version | Version |
+
+**Startup grace period.** After the server starts, an entry that has neither a successful backup
+nor any attempt (a new job, database or target) is `unknown` and its
+`dbbackup_last_success_timestamp_seconds` is not exported until 1.5 x the job's expected interval
+has passed since the start; afterwards it is `overdue` and exported as `0`, so a job that never
+succeeds still alerts. The first attempt (successful or failed) ends the grace period for that
+entry, and failures (including job-level failures such as `discovery_failed`) are reported
+immediately.
 
 Alert rules are in `deploy/prometheus/alerts.yml`: `DbBackupMissing` (no success within 1.5 x the
 interval for 15 minutes), `DbBackupFailed` (last attempt failed) and `DbBackupDown` (scrape target

@@ -3,7 +3,10 @@
 Invariants:
 - A configured Job×DB×Target is never silently absent: explicit databases and, for
   ``"*"`` jobs, a ``"*"`` placeholder per target without rows always yield an entry.
-- ``unknown`` only while a cache rebuild runs and nothing is known about the entry.
+- ``unknown`` only while nothing is known about the entry (no success, no attempt, no
+  applicable job failure) and either a cache rebuild runs or the service is still in
+  its startup grace period (``1.5 ×`` the job's expected interval since start), so a
+  new job/target does not alert before its first scheduled run. Failures always count.
 - A job-level failure (e.g. discovery) newer than an entry's last attempt marks it ``failed``.
 - Only error categories are exposed, never raw error text.
 """
@@ -22,7 +25,7 @@ from db_backup.config import Job
 from db_backup.dumpers.base import select_databases
 from db_backup.runner import DatabaseResult, ResultRecorder, utcnow
 from db_backup.schedule import expected_interval, next_run
-from db_backup.status import ErrorCategory, Status, classify
+from db_backup.status import OVERDUE_FACTOR, ErrorCategory, Status, classify
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +86,7 @@ class StateService(ResultRecorder):
         tz: ZoneInfo,
         *,
         clock: Callable[[], datetime] = utcnow,
+        started_at: datetime | None = None,
     ) -> None:
         self._cache = cache
         self._jobs = {j.name: j for j in jobs}
@@ -94,6 +98,7 @@ class StateService(ResultRecorder):
         self._subscribers: list[Callable[[DatabaseResult], None]] = []
         self._failure_subscribers: list[Callable[[str, ErrorCategory], None]] = []
         now = clock()
+        self.started_at = started_at if started_at is not None else now
         self._intervals = {j.name: expected_interval(j.schedule, tz, now) for j in jobs}
 
     @property
@@ -178,13 +183,15 @@ class StateService(ResultRecorder):
             nxt = next_run(job.schedule, now, self._tz)
             interval = self._intervals[job.name]
             failure = failures.get(job.name)
+            in_grace = (now - self.started_at).total_seconds() <= OVERDUE_FACTOR * interval
             for database, target in self._keys(job, rows):
                 row = row_map.get((database, target))
                 last_success = row.last_success_at if row else None
                 last_attempt = row.last_attempt_at if row else None
                 last_ok = row.last_ok if row else None
                 error = row.last_error if row else None
-                known = not rebuilding or last_attempt is not None or last_success is not None
+                seen = last_attempt is not None or last_success is not None
+                known = seen or not (rebuilding or in_grace)
                 if failure is not None and (last_attempt is None or failure[0] > last_attempt):
                     last_attempt, last_ok, error, known = failure[0], False, failure[1], True
                 status = classify(

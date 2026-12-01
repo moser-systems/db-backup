@@ -11,7 +11,7 @@ from db_backup.cache import Cache
 from db_backup.runner import DatabaseResult, TargetResult
 from db_backup.state import StateService, StatusSnapshot
 from db_backup.status import ErrorCategory, Status
-from tests.fakes import FIXED_NOW, fixed_clock, make_job
+from tests.fakes import FIXED_NOW, GRACE_OVER, fixed_clock, make_job
 
 TZ = ZoneInfo("Europe/Zurich")
 DAY = 24 * 3600.0
@@ -67,7 +67,13 @@ async def test_unknown_while_rebuilding(cache: Cache) -> None:
 
 
 async def test_never_succeeded_is_overdue(cache: Cache) -> None:  # Review Focus 1
-    state = StateService(cache, [make_job(name="j", targets=("nas",))], TZ, clock=fixed_clock())
+    state = StateService(
+        cache,
+        [make_job(name="j", targets=("nas",))],
+        TZ,
+        clock=fixed_clock(),
+        started_at=GRACE_OVER,
+    )
     state.rebuilding = False
     await state.load()
     snap = state.snapshot(FIXED_NOW)
@@ -109,7 +115,7 @@ async def test_record_updates_snapshot_and_notifies(cache: Cache) -> None:
 
 async def test_discovery_failure_marks_wildcard_job_failed(cache: Cache) -> None:
     job = make_job(name="w", databases="*", targets=("nas", "s3"))
-    state = StateService(cache, [job], TZ, clock=fixed_clock())
+    state = StateService(cache, [job], TZ, clock=fixed_clock(), started_at=GRACE_OVER)
     failures: list[tuple[str, ErrorCategory]] = []
     state.subscribe_job_failure(lambda j, e: failures.append((j, e)))
     await state.load()
@@ -188,3 +194,44 @@ async def test_last_reconcile_loaded(cache: Cache) -> None:
     assert snap.last_reconcile_at == FIXED_NOW
     assert snap.generated_at == FIXED_NOW
     assert snap.entries == []
+
+
+# --- startup grace period (new jobs/targets don't alert before their first run) ---
+
+
+async def test_new_entry_is_unknown_during_grace(cache: Cache) -> None:
+    state = StateService(cache, [make_job(name="j", targets=("nas",))], TZ, clock=fixed_clock())
+    await state.load()
+    assert state.started_at == FIXED_NOW
+    # just before 1.5 x interval (1 day) has passed since start: still in grace
+    [entry] = state.snapshot(FIXED_NOW + timedelta(seconds=1.5 * DAY)).entries
+    assert entry.status == Status.UNKNOWN and entry.last_success_at is None
+    # afterwards: overdue (exported as 0)
+    [entry] = state.snapshot(FIXED_NOW + timedelta(seconds=1.5 * DAY + 1)).entries
+    assert entry.status == Status.OVERDUE
+
+
+async def test_wildcard_placeholder_unknown_during_grace(cache: Cache) -> None:
+    job = make_job(name="w", databases="*", targets=("nas",))
+    state = StateService(cache, [job], TZ, clock=fixed_clock())
+    await state.load()
+    [entry] = state.snapshot(FIXED_NOW).entries
+    assert (entry.database, entry.status) == ("*", Status.UNKNOWN)
+
+
+@pytest.mark.parametrize("ok", [True, False])
+async def test_attempt_ends_grace(cache: Cache, ok: bool) -> None:
+    job = make_job(name="j", databases=("shop", "crm"), targets=("nas",))
+    state = StateService(cache, [job], TZ, clock=fixed_clock())
+    await state.record(result("j", "shop", "nas", ok=ok, ago=timedelta(minutes=-1)))
+    snap = state.snapshot(FIXED_NOW + timedelta(minutes=2))
+    by_db = {e.database: e.status for e in snap.entries}
+    assert by_db == {"shop": Status.OK if ok else Status.FAILED, "crm": Status.UNKNOWN}
+
+
+async def test_job_failure_alerts_during_grace(cache: Cache) -> None:
+    job = make_job(name="w", databases="*", targets=("nas",))
+    state = StateService(cache, [job], TZ, clock=fixed_clock())
+    await state.record_job_failure("w", ErrorCategory.DISCOVERY_FAILED, FIXED_NOW)
+    [entry] = state.snapshot(FIXED_NOW).entries
+    assert entry.status == Status.FAILED

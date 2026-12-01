@@ -112,6 +112,10 @@ async def test_fresh_cache_is_rebuilding_before_serving(tmp_path: Path) -> None:
         assert "dbbackup_last_success_timestamp_seconds{" not in metrics
         storage.release.set()
         body = await wait_rebuilt(client)
+        # rebuilt, but the new job is still in its startup grace period
+        assert [e["status"] for e in body["entries"]] == ["unknown"]
+        app.state.state.started_at -= timedelta(days=30)  # grace over
+        body = (await client.get("/api/v1/status")).json()
         assert [e["status"] for e in body["entries"]] == ["overdue"]
 
 
@@ -125,6 +129,9 @@ async def test_existing_cache_does_not_rebuild(tmp_path: Path) -> None:
     async with app.router.lifespan_context(app), client_for(app) as client:
         body = (await client.get("/api/v1/status")).json()
         assert body["rebuilding"] is False
+        assert [e["status"] for e in body["entries"]] == ["unknown"]  # startup grace
+        app.state.state.started_at -= timedelta(days=30)
+        body = (await client.get("/api/v1/status")).json()
         assert [e["status"] for e in body["entries"]] == ["overdue"]
 
 
