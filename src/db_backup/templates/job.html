@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% from "_entries.html" import entries_table, badge %}
+{% block title %}{{ job.name }} – DB Backups{% endblock %}
+{% block content %}
+<div class="card mb-3">
+  <div class="card-header">
+    <h3 class="card-title">{{ job.name }}</h3>
+    {% if job.running %}<div class="card-actions"><span class="badge bg-blue text-blue-fg">Läuft</span></div>{% endif %}
+  </div>
+  <div class="card-body">
+    <dl class="row mb-0">
+      <dt class="col-sm-3">Schedule</dt><dd class="col-sm-9"><code>{{ job.schedule }}</code></dd>
+      <dt class="col-sm-3">Nächster Lauf</dt>
+      <dd class="col-sm-9">{% if job.next_run %}<span title="{{ local(job.next_run) }}">{{ job.next_run | relative(now) }}</span>{% else %}–{% endif %}</dd>
+      <dt class="col-sm-3">Server</dt><dd class="col-sm-9">{{ job.server }} ({{ job.server_type }})</dd>
+      <dt class="col-sm-3">Datenbanken</dt>
+      <dd class="col-sm-9">{% if job.databases == "*" %}alle{% else %}{{ job.databases | join(", ") }}{% endif %}</dd>
+      <dt class="col-sm-3">Ziele</dt><dd class="col-sm-9">{{ job.targets | join(", ") }}</dd>
+      <dt class="col-sm-3">Retention</dt><dd class="col-sm-9">letzte {{ job.retention.keep_last }}</dd>
+      <dt class="col-sm-3">Kompression</dt><dd class="col-sm-9">{{ job.compression }}</dd>
+    </dl>
+  </div>
+</div>
+<div class="card mb-3">
+  <div class="card-header"><h3 class="card-title">Status</h3></div>
+  {{ entries_table(job.entries, now, local, with_job=False) }}
+</div>
+<div class="card">
+  <div class="card-header"><h3 class="card-title">Historie</h3></div>
+  <div class="table-responsive">
+    <table class="table table-vcenter card-table">
+      <thead><tr><th>Start</th><th>Datenbank</th><th>Ziel</th><th>Dauer</th><th>Grösse</th><th>Ergebnis</th></tr></thead>
+      <tbody>
+      {% for r in job.history %}
+        <tr class="history-row">
+          <td><span title="{{ local(r.started_at) }}">{{ r.started_at | relative(now) }}</span></td>
+          <td>{{ r.database }}</td>
+          <td>{{ r.target }}</td>
+          <td>{{ (r.finished_at - r.started_at).total_seconds() | duration }}</td>
+          <td>{{ r.size | filesize }}</td>
+          <td>{{ badge("ok" if r.ok else "failed", r.error) }}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="6" class="text-secondary">Noch keine Läufe.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

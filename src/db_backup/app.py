@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 import prometheus_client
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 
 from db_backup import __version__
 from db_backup.api import router as api_router
@@ -23,6 +24,8 @@ from db_backup.scheduler import Scheduler
 from db_backup.state import StateService
 from db_backup.status import ErrorCategory
 from db_backup.storage import Storage, build_storage
+from db_backup.web import STATIC_DIR
+from db_backup.web import router as web_router
 
 logger = logging.getLogger(__name__)
 
@@ -137,4 +140,6 @@ def create_app(
 
     app = FastAPI(title="db-backup", version=__version__, lifespan=lifespan)
     app.include_router(api_router)
+    app.include_router(web_router)
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     return app

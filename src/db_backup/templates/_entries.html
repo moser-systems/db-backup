@@ -1,0 +1,35 @@
+{% macro badge(status, error) -%}
+  {% if status == "ok" %}<span class="badge bg-green text-green-fg">OK</span>
+  {% elif status == "overdue" %}<span class="badge bg-yellow text-yellow-fg">Überfällig</span>
+  {% elif status == "failed" %}<span class="badge bg-red text-red-fg">Fehler</span>{% if error %} <span class="text-secondary">{{ error }}</span>{% endif %}
+  {% else %}<span class="badge bg-secondary text-secondary-fg">Unbekannt</span>{% endif %}
+{%- endmacro %}
+
+{% macro entries_table(entries, now, local, with_job=True) %}
+<div class="table-responsive">
+  <table class="table table-vcenter card-table">
+    <thead>
+      <tr>
+        {% if with_job %}<th>Job</th>{% endif %}
+        <th>Datenbank</th><th>Ziel</th><th>Letzter Erfolg</th><th>Status</th>
+        <th>Grösse</th><th>Nächster Lauf</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for e in entries %}
+      <tr data-status="{{ e.status.value }}">
+        {% if with_job %}<td><a href="/jobs/{{ e.job | urlencode }}">{{ e.job }}</a></td>{% endif %}
+        <td>{{ e.database }}</td>
+        <td>{{ e.target }}</td>
+        <td>{% if e.last_success_at %}<span title="{{ local(e.last_success_at) }}">{{ e.last_success_at | relative(now) }}</span>{% else %}nie{% endif %}</td>
+        <td>{{ badge(e.status.value, e.error) }}</td>
+        <td>{{ e.size | filesize }}</td>
+        <td><span title="{{ local(e.next_run) }}">{{ e.next_run | relative(now) }}</span></td>
+      </tr>
+    {% else %}
+      <tr><td colspan="7" class="text-secondary">Keine Einträge.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endmacro %}

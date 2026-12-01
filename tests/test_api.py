@@ -217,8 +217,8 @@ async def test_no_write_methods(client: httpx.AsyncClient, method: str, url: str
         "/api/v1/jobs",
         "/api/v1/jobs/j",
         "/metrics",
-        pytest.param("/", marks=pytest.mark.xfail(strict=True, reason="UI in Task 12")),
-        pytest.param("/jobs/j", marks=pytest.mark.xfail(strict=True, reason="UI in Task 12")),
+        "/",
+        "/jobs/j",
     ],
 )
 async def test_no_secrets_or_hosts_leak(

@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% from "_entries.html" import entries_table %}
+{% block content %}
+{% if snap.rebuilding %}
+<div class="alert alert-info" role="alert">Status wird ermittelt …</div>
+{% endif %}
+<div class="row row-deck row-cards mb-3">
+  {% for key, label, color in [("ok", "OK", "green"), ("overdue", "Überfällig", "yellow"), ("failed", "Fehler", "red"), ("unknown", "Unbekannt", "secondary")] %}
+  <div class="col-6 col-md-3">
+    <a class="card card-sm text-decoration-none{% if active == key %} border-{{ color }}{% endif %}" href="/?status={{ key }}">
+      <div class="card-body">
+        <div class="subheader">{{ label }}</div>
+        <div class="h1 mb-0 text-{{ color }}" data-count="{{ key }}">{{ snap.counts[key] }}</div>
+      </div>
+    </a>
+  </div>
+  {% endfor %}
+</div>
+<div class="card">
+  <div class="card-header">
+    <h3 class="card-title">Backups{% if active %} <span class="text-secondary">(Filter: {{ active }})</span>{% endif %}</h3>
+    {% if active %}<div class="card-actions"><a href="/">Filter zurücksetzen</a></div>{% endif %}
+  </div>
+  {{ entries_table(entries, now, local) }}
+</div>
+{% endblock %}
