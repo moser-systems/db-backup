@@ -57,7 +57,7 @@ def test_validation_errors(tmp_path: Path, mutation, msg: str) -> None:  # type:
 
 def test_job_overrides_and_invalid_timezone(tmp_path: Path) -> None:
     text = MINIMAL_YAML.replace(
-        'databases: "*"', 'databases: [a]\n    timeout: 30m\n    compression: gzip'
+        'databases: "*"', "databases: [a]\n    timeout: 30m\n    compression: gzip"
     )
     job = load_config(write(tmp_path, text), env={"PW": "x"}).resolved_jobs()[0]
     assert job.timeout == timedelta(minutes=30) and job.compression == "gzip"
