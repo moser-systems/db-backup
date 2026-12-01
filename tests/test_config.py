@@ -25,7 +25,9 @@ def test_interpolates_env_and_applies_defaults(tmp_path: Path) -> None:
     assert job.schedule == "0 2 * * *" and job.compression == "zstd"
     assert job.timeout == timedelta(hours=2) and job.retention.keep_last == 7
     assert job.server_name == "db1" and job.databases == "*" and job.targets == ("local1",)
-    assert cfg.server.port == 8080 and cfg.server.reconcile_interval == timedelta(hours=24)
+    assert cfg.server.listen == "0.0.0.0:8080"
+    assert cfg.server.host == "0.0.0.0" and cfg.server.port == 8080
+    assert cfg.server.reconcile_interval == timedelta(hours=24)
 
 
 def test_env_value_with_yaml_syntax_not_reparsed(tmp_path: Path) -> None:
@@ -93,4 +95,32 @@ def test_settings_default_path(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_non_str_int_duration_is_config_error(tmp_path: Path, bad: str) -> None:
     text = MINIMAL_YAML.replace('databases: "*"', f'databases: "*"\n    timeout: {bad}')
     with pytest.raises(ConfigError, match="invalid duration"):
+        load_config(write(tmp_path, text), env={"PW": "x"})
+
+
+def listen_yaml(listen: str) -> str:
+    return f'server:\n  listen: "{listen}"\n' + MINIMAL_YAML
+
+
+@pytest.mark.parametrize(
+    ("listen", "host", "port"),
+    [("0.0.0.0:8080", "0.0.0.0", 8080), ("[::]:9000", "::", 9000), ("localhost:1", "localhost", 1)],
+)
+def test_listen_valid(tmp_path: Path, listen: str, host: str, port: int) -> None:
+    cfg = load_config(write(tmp_path, listen_yaml(listen)), env={"PW": "x"})
+    assert (cfg.server.listen, cfg.server.host, cfg.server.port) == (listen, host, port)
+
+
+@pytest.mark.parametrize(
+    "listen",
+    ["8080", "host:0", "host:abc", "host:65536", ":8080", "[]:8080", "[::1]8080", "::1:80"],
+)
+def test_listen_invalid(tmp_path: Path, listen: str) -> None:
+    with pytest.raises(ConfigError, match="server.listen"):
+        load_config(write(tmp_path, listen_yaml(listen)), env={"PW": "x"})
+
+
+def test_host_port_keys_rejected(tmp_path: Path) -> None:
+    text = "server:\n  host: 0.0.0.0\n  port: 8080\n" + MINIMAL_YAML
+    with pytest.raises(ConfigError, match="server.host"):
         load_config(write(tmp_path, text), env={"PW": "x"})

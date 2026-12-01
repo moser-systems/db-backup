@@ -18,9 +18,10 @@ from db_backup.config import AppConfig, DbServer, Job
 from db_backup.dumpers import Dumper, make_dumper
 from db_backup.metrics import Metrics
 from db_backup.reconcile import Reconciler
-from db_backup.runner import ResultRecorder, run_job
+from db_backup.runner import ResultRecorder, run_job, utcnow
 from db_backup.scheduler import Scheduler
 from db_backup.state import StateService
+from db_backup.status import ErrorCategory
 from db_backup.storage import Storage, build_storage
 
 logger = logging.getLogger(__name__)
@@ -39,8 +40,16 @@ def make_job_runner(
     """Scheduler ``run`` callable. Run counting happens via the StateService subscription."""
 
     async def run(job: Job) -> None:
-        targets = {t: storages[t] for t in job.targets}
-        await run_job(job, dumper_factory(job.server), targets, recorder)
+        try:
+            targets = {t: storages[t] for t in job.targets}
+            dumper = dumper_factory(job.server)
+        except Exception:
+            # Setup bug (missing storage, dumper construction): make it visible as a
+            # job failure; details (may contain hosts) go to the log only.
+            logger.exception("job setup failed", extra={"job": job.name})
+            await recorder.record_job_failure(job.name, ErrorCategory.DUMP_FAILED, utcnow())
+            return
+        await run_job(job, dumper, targets, recorder)
 
     return run
 
@@ -83,8 +92,12 @@ def create_app(
             metrics = Metrics(state, __version__)
 
             if storages is None:
-                active = {name: build_storage(name, t) for name, t in config.targets.items()}
-                stack.push_async_callback(_close_storages, active)
+                built: dict[str, Storage] = {}
+                # Registered first so a failure midway closes the already-built ones.
+                stack.push_async_callback(_close_storages, built)
+                for name, target in config.targets.items():
+                    built[name] = build_storage(name, target)
+                active = built
             else:
                 active = dict(storages)
 

@@ -14,7 +14,7 @@ from fastapi import FastAPI
 
 from db_backup import __main__ as cli
 from db_backup.app import create_app, make_job_runner
-from db_backup.config import AppConfig
+from db_backup.config import AppConfig, LocalTarget
 from db_backup.naming import backup_key
 from db_backup.storage.base import Storage, StoredObject
 from db_backup.storage.local import LocalStorage
@@ -184,6 +184,57 @@ async def test_job_runner_uses_only_job_targets(tmp_path: Path) -> None:
     assert bad.writers == []
 
 
+def _boom(server: Any) -> Any:
+    raise RuntimeError("factory exploded: db-secret-host")
+
+
+@pytest.mark.parametrize("case", ["factory_raises", "missing_storage"])
+async def test_job_runner_setup_failure_is_recorded(tmp_path: Path, case: str) -> None:
+    cfg = config(tmp_path)
+    storages: dict[str, Storage] = {"nas": LocalStorage("nas", tmp_path / "nas")}
+    app = create_app(cfg, storages=storages, start_background=False)
+    async with app.router.lifespan_context(app), client_for(app) as client:
+        if case == "factory_raises":
+            run = make_job_runner(_boom, storages, app.state.state)
+        else:
+            run = make_job_runner(lambda s: FakeDumper("print('x')"), {}, app.state.state)
+        await run(cfg.resolved_jobs()[0])  # must not raise
+        body = (await client.get("/api/v1/status")).json()
+        assert [(e["status"], e["error"]) for e in body["entries"]] == [("failed", "dump_failed")]
+        text = (await client.get("/metrics")).text
+        assert 'dbbackup_runs_total{job="j",status="failed"} 1.0' in text
+        assert "db-secret-host" not in body and "db-secret-host" not in text
+
+
+async def test_storage_build_failure_closes_built_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import db_backup.app as app_mod
+
+    closed: list[str] = []
+
+    class Closing:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        async def close(self) -> None:
+            closed.append(self.name)
+
+    def build(name: str, cfg: Any) -> Any:
+        if name == "zz":
+            raise RuntimeError("cannot build")
+        return Closing(name)
+
+    monkeypatch.setattr(app_mod, "build_storage", build)
+    targets = {n: LocalTarget(type="local", path=tmp_path / n) for n in ("aa", "nas", "zz")}
+    cfg = config(tmp_path).model_copy(update={"targets": targets})
+    app = create_app(cfg, start_background=False)
+    with pytest.raises(RuntimeError, match="cannot build"):
+        async with app.router.lifespan_context(app):
+            pass
+    assert sorted(closed) == ["aa", "nas"]
+
+
 # --- CLI ---------------------------------------------------------------------
 
 
@@ -202,7 +253,7 @@ def test_main_runs_uvicorn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.chdir(tmp_path)
     path = tmp_path / "config.yaml"
     path.write_text(
-        "server:\n  host: 127.0.0.1\n  port: 9123\n"
+        "server:\n  listen: '127.0.0.1:9123'\n"
         f"  cache_path: {tmp_path / 'state.sqlite'}\n"
         "targets:\n  nas: {type: local, path: /x}\n"
         "servers:\n  db1: {type: mariadb, host: h, user: u, password: p}\n"

@@ -19,7 +19,7 @@ SECRETS = {
     "db_host": "db-secret-host.internal",
     "db_user": "bk-user-xyz",
     "db_password": "db-pass-Q9z",
-    "s3_endpoint": "https://s3-secret-endpoint.internal:9000",
+    "s3_endpoint": "https://s3-secret-endpoint.internal:34569",
     "s3_bucket": "bucket-secret-abc",
     "s3_prefix": "prefix-secret-def",
     "s3_access": "AKIA-SECRET-ACCESS",
@@ -48,7 +48,7 @@ def make_config(tmp_path: Path) -> AppConfig:
                 "ftp": {
                     "type": "ftp",
                     "host": SECRETS["ftp_host"],
-                    "port": 2121,
+                    "port": 34567,
                     "path": SECRETS["ftp_path"],
                     "user": SECRETS["ftp_user"],
                     "password": SECRETS["ftp_password"],
@@ -58,7 +58,7 @@ def make_config(tmp_path: Path) -> AppConfig:
                 "db1": {
                     "type": "mariadb",
                     "host": SECRETS["db_host"],
-                    "port": 3307,
+                    "port": 34568,
                     "user": SECRETS["db_user"],
                     "password": SECRETS["db_password"],
                 }
@@ -78,9 +78,11 @@ def make_config(tmp_path: Path) -> AppConfig:
 
 def forbidden_values(cfg: AppConfig) -> set[str]:
     """Every host, user, password, endpoint, bucket, prefix and path in ``cfg``."""
-    out: set[str] = set()
+    out: set[str] = {":34567", ":34568", ":34569"}  # ftp, db and s3 ports
     for srv in cfg.servers.values():
         out |= {srv.host, srv.user, srv.password.get_secret_value()}
+        if srv.port is not None:
+            out.add(f":{srv.port}")
     for tgt in cfg.targets.values():
         if tgt.type == "local":
             out.add(str(tgt.path))
@@ -89,6 +91,7 @@ def forbidden_values(cfg: AppConfig) -> set[str]:
             out |= {tgt.access_key.get_secret_value(), tgt.secret_key.get_secret_value()}
         else:
             out |= {tgt.host, tgt.user, tgt.password.get_secret_value(), tgt.path}
+            out.add(f":{tgt.port}")
     out.add(str(cfg.server.cache_path))
     assert set(SECRETS.values()) <= out
     return out
@@ -201,9 +204,10 @@ async def test_unknown_job_404(client: httpx.AsyncClient) -> None:
     assert (await client.get("/api/v1/jobs/nope")).status_code == 404
 
 
+@pytest.mark.parametrize("url", ["/api/v1/status", "/api/v1/jobs", "/api/v1/jobs/j", "/metrics"])
 @pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])
-async def test_no_write_methods(client: httpx.AsyncClient, method: str) -> None:
-    assert (await getattr(client, method)("/api/v1/jobs/j")).status_code == 405
+async def test_no_write_methods(client: httpx.AsyncClient, method: str, url: str) -> None:
+    assert (await getattr(client, method)(url)).status_code == 405
 
 
 @pytest.mark.parametrize(

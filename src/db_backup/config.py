@@ -66,14 +66,41 @@ class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+_LISTEN_RE = re.compile(r"^(?:\[(?P<v6>[^\[\]]+)\]|(?P<host>[^:\[\]]+)):(?P<port>\d{1,5})$")
+
+
+def parse_listen(value: str) -> tuple[str, int]:
+    """Split ``host:port`` / ``[ipv6]:port`` into (host, port); port must be 1-65535."""
+    match = _LISTEN_RE.match(value)
+    if not match:
+        raise ValueError(f"invalid listen address: {value!r} (use host:port or [ipv6]:port)")
+    port = int(match.group("port"))
+    if not 1 <= port <= 65535:
+        raise ValueError(f"invalid listen port: {value!r} (must be 1-65535)")
+    return match.group("v6") or match.group("host"), port
+
+
 class ServerSettings(_Model):
-    host: str = "0.0.0.0"  # noqa: S104 - listen on all interfaces by design
-    port: int = 8080
+    listen: str = "0.0.0.0:8080"  # listen on all interfaces by design
     max_concurrent_jobs: int = Field(default=2, ge=1)
     cache_path: Path = Path("/var/cache/db-backup/state.sqlite")
     reconcile_interval: Duration = timedelta(hours=24)
     history_keep: int = Field(default=50, ge=1)
     timezone: str = "UTC"
+
+    @field_validator("listen")
+    @classmethod
+    def _listen(cls, v: str) -> str:
+        parse_listen(v)
+        return v
+
+    @property
+    def host(self) -> str:
+        return parse_listen(self.listen)[0]
+
+    @property
+    def port(self) -> int:
+        return parse_listen(self.listen)[1]
 
     @field_validator("timezone")
     @classmethod
