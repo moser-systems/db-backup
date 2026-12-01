@@ -44,7 +44,31 @@ class _S3Writer:
         )
         self._parts.append({"ETag": r["ETag"], "PartNumber": number})
 
+    def _check_open(self) -> None:
+        if self._done:
+            raise StorageError("s3 writer is finished (committed, aborted or failed)")
+
+    async def _fail(self, op: str, e: Exception) -> StorageError:
+        """Mark the writer dead, best-effort abort the upload, return the error to raise."""
+        self._done = True
+        self._buf = bytearray()
+        await self._abort_upload()
+        return _err(op, e)
+
+    async def _abort_upload(self) -> None:
+        if self._upload_id is None:
+            return
+        upload_id, self._upload_id = self._upload_id, None
+        try:
+            async with self._s.client() as c:
+                await c.abort_multipart_upload(
+                    Bucket=self._s.bucket, Key=self._key, UploadId=upload_id
+                )
+        except ClientError, BotoCoreError:
+            pass
+
     async def write(self, data: bytes) -> None:
+        self._check_open()
         self._buf += data
         self._size += len(data)
         if len(self._buf) < PART_SIZE:
@@ -53,12 +77,13 @@ class _S3Writer:
             async with self._s.client() as c:
                 while len(self._buf) >= PART_SIZE:
                     part = bytes(self._buf[:PART_SIZE])
-                    del self._buf[:PART_SIZE]
                     await self._upload_part(c, part)
+                    del self._buf[:PART_SIZE]
         except (ClientError, BotoCoreError) as e:
-            raise _err("write", e) from e
+            raise await self._fail("write", e) from e
 
     async def commit(self) -> int:
+        self._check_open()
         try:
             async with self._s.client() as c:
                 if self._upload_id is None:
@@ -73,9 +98,10 @@ class _S3Writer:
                         MultipartUpload={"Parts": self._parts},
                     )
         except (ClientError, BotoCoreError) as e:
-            raise _err("commit", e) from e
+            raise await self._fail("commit", e) from e
         self._done = True
         self._buf = bytearray()
+        self._upload_id = None
         return self._size
 
     async def abort(self) -> None:
@@ -85,10 +111,11 @@ class _S3Writer:
         self._buf = bytearray()
         if self._upload_id is None:
             return
+        upload_id, self._upload_id = self._upload_id, None
         try:
             async with self._s.client() as c:
                 await c.abort_multipart_upload(
-                    Bucket=self._s.bucket, Key=self._key, UploadId=self._upload_id
+                    Bucket=self._s.bucket, Key=self._key, UploadId=upload_id
                 )
         except (ClientError, BotoCoreError) as e:
             raise _err("abort", e) from e

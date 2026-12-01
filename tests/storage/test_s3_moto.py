@@ -68,3 +68,11 @@ async def test_moto_multipart_large_object(cfg_factory):
 
 async def test_moto_abort_leaves_no_upload(cfg_factory, s3_client):
     await s3_cases.case_abort_leaves_no_upload(cfg_factory, s3_client)
+
+
+async def test_moto_failed_write_aborts_and_refuses_reuse(cfg_factory, s3_client, monkeypatch):
+    await s3_cases.case_failed_write_aborts_and_refuses_reuse(cfg_factory, s3_client, monkeypatch)
+
+
+async def test_moto_failed_commit_aborts(cfg_factory, s3_client, monkeypatch):
+    await s3_cases.case_failed_commit_aborts(cfg_factory, s3_client, monkeypatch)
