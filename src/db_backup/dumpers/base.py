@@ -86,9 +86,16 @@ async def run_listing(argv: Sequence[str], env: dict[str, str]) -> list[str]:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout, stderr = await proc.communicate()
     except (FileNotFoundError, PermissionError) as e:
         raise DumpError(ErrorCategory.DISCOVERY_FAILED, str(e)) from e
+    try:
+        stdout, stderr = await proc.communicate()
+    except BaseException:
+        # Cancelled (timeout/shutdown): don't leak the child or its pipe transports.
+        if proc.returncode is None:
+            proc.kill()
+            await asyncio.shield(proc.wait())
+        raise
     if proc.returncode != 0:
         text = stderr.decode(errors="replace")
         category = classify_stderr(text)

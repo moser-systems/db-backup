@@ -1,4 +1,7 @@
 import asyncio
+import os
+import sys
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -13,6 +16,7 @@ from db_backup.dumpers import (
     make_dumper,
     select_databases,
 )
+from db_backup.dumpers.base import run_listing
 from db_backup.status import ErrorCategory
 
 
@@ -146,3 +150,14 @@ async def test_list_databases_missing_binary(monkeypatch: pytest.MonkeyPatch) ->
     with pytest.raises(DumpError) as ei:
         await PostgresDumper(server(type="postgresql")).list_databases()
     assert ei.value.category == ErrorCategory.DISCOVERY_FAILED
+
+
+async def test_run_listing_kills_child_on_cancel(tmp_path: Path) -> None:
+    pidfile = tmp_path / "pid"
+    code = f"import os,time; open({str(pidfile)!r},'w').write(str(os.getpid())); time.sleep(30)"
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.5):
+            await run_listing([sys.executable, "-c", code], {})
+    pid = int(pidfile.read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
