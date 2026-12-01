@@ -8,6 +8,19 @@ class StorageError(Exception):
     """A storage operation failed."""
 
 
+def check_prefix(prefix: str) -> None:
+    """Raise ``StorageError`` unless ``prefix`` is ``""`` or a safe ``dir/.../`` path."""
+    if not prefix:
+        return
+    parts = prefix.split("/")
+    if (
+        not prefix.endswith("/")
+        or prefix.startswith("/")
+        or any(p in ("", ".", "..") for p in parts[:-1])
+    ):
+        raise StorageError("invalid prefix")
+
+
 @dataclass(frozen=True)
 class StoredObject:
     key: str
@@ -29,8 +42,12 @@ class Storage(Protocol):
 
     async def open_writer(self, key: str) -> Writer: ...
 
-    async def list(self) -> list[StoredObject]:
-        """All objects, recursive, sorted by key, excluding ``.partial``."""
+    async def list(self, prefix: str = "") -> list[StoredObject]:
+        """All objects under ``prefix``, recursive, sorted by key, excluding ``.partial``.
+
+        ``prefix`` is ``""`` (everything) or a relative directory ending in ``/``
+        (e.g. ``"job/db/"``); returned keys stay relative to the target root.
+        """
         ...
 
     async def delete(self, key: str) -> None: ...

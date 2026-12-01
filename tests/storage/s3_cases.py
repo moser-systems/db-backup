@@ -7,7 +7,7 @@ from botocore.exceptions import ClientError
 
 from db_backup.storage.base import StorageError
 from db_backup.storage.s3 import S3Storage
-from tests.storage.contract import run_contract
+from tests.storage.contract import run_contract, run_prefix_contract
 
 MiB = 1024 * 1024
 
@@ -18,6 +18,10 @@ def make_storage(cfg_factory, prefix: str = "prod/") -> S3Storage:
 
 async def case_contract(cfg_factory) -> None:
     await run_contract(make_storage(cfg_factory))
+
+
+async def case_prefix_contract(cfg_factory) -> None:
+    await run_prefix_contract(make_storage(cfg_factory, "pc/"))
 
 
 async def case_prefix_isolation(cfg_factory) -> None:

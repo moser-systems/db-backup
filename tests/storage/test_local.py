@@ -4,11 +4,21 @@ from db_backup.config import LocalTarget
 from db_backup.storage import build_storage
 from db_backup.storage.base import StorageError
 from db_backup.storage.local import LocalStorage
-from tests.storage.contract import run_contract
+from tests.storage.contract import run_contract, run_prefix_contract
 
 
 async def test_local_contract(tmp_path):
     await run_contract(LocalStorage("nas", tmp_path))
+
+
+async def test_local_prefix_contract(tmp_path):
+    await run_prefix_contract(LocalStorage("nas", tmp_path))
+
+
+@pytest.mark.parametrize("prefix", ["../", "/abs/", "j/../../", "j/db"])
+async def test_local_invalid_prefix_rejected(tmp_path, prefix):
+    with pytest.raises(StorageError):
+        await LocalStorage("nas", tmp_path).list(prefix=prefix)
 
 
 async def test_local_ignores_partial(tmp_path):

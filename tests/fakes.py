@@ -111,7 +111,7 @@ class FailingStorage:
         self.writers.append(w)
         return w
 
-    async def list(self) -> list[StoredObject]:
+    async def list(self, prefix: str = "") -> list[StoredObject]:
         return []
 
     async def delete(self, key: str) -> None:
@@ -140,6 +140,6 @@ class FailingListStorage(FailingStorage):
         super().__init__(name)
         self.list_calls = 0
 
-    async def list(self) -> list[StoredObject]:
+    async def list(self, prefix: str = "") -> list[StoredObject]:
         self.list_calls += 1
         raise StorageError("list failed: host secret.example /secret/path")

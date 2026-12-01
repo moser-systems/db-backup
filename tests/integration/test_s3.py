@@ -74,3 +74,7 @@ async def test_multipart_large_object(cfg_factory):
 
 async def test_abort_leaves_no_upload(cfg_factory, s3_client):
     await s3_cases.case_abort_leaves_no_upload(cfg_factory, s3_client)
+
+
+async def test_s3_prefix_contract(cfg_factory):
+    await s3_cases.case_prefix_contract(cfg_factory)

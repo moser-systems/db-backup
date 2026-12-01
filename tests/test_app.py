@@ -88,7 +88,7 @@ class BlockingStorage:
     async def open_writer(self, key: str) -> Any:
         raise NotImplementedError
 
-    async def list(self) -> list[StoredObject]:
+    async def list(self, prefix: str = "") -> list[StoredObject]:
         await self.release.wait()
         return []
 

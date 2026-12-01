@@ -10,7 +10,7 @@ from pydantic import SecretStr
 from db_backup.config import FtpTarget
 from db_backup.storage.base import StorageError, StoredObject
 from db_backup.storage.ftp import FtpStorage
-from tests.storage.contract import run_contract
+from tests.storage.contract import run_contract, run_prefix_contract
 
 KEY = "j/db/db-20261201T020000Z.sql"
 
@@ -36,6 +36,10 @@ async def raw_names(cfg: FtpTarget, root: str) -> list[str]:
 
 async def case_contract(cfg_factory) -> None:
     await run_contract(make_storage(cfg_factory, "/contract"))
+
+
+async def case_prefix_contract(cfg_factory) -> None:
+    await run_prefix_contract(make_storage(cfg_factory, "/prefix"))
 
 
 async def case_root_isolation(cfg_factory) -> None:

@@ -58,6 +58,10 @@ async def test_moto_contract(cfg_factory):
     await s3_cases.case_contract(cfg_factory)
 
 
+async def test_moto_prefix_contract(cfg_factory):
+    await s3_cases.case_prefix_contract(cfg_factory)
+
+
 async def test_moto_prefix_isolation(cfg_factory):
     await s3_cases.case_prefix_isolation(cfg_factory)
 

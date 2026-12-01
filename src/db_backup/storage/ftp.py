@@ -7,7 +7,7 @@ from typing import Any
 import aioftp
 
 from db_backup.config import FtpTarget
-from db_backup.storage.base import StorageError, StoredObject, Writer
+from db_backup.storage.base import StorageError, StoredObject, Writer, check_prefix
 
 PARTIAL = ".partial"
 
@@ -145,7 +145,9 @@ class FtpStorage:
             raise
         return _FtpWriter(self, client, stream, final)
 
-    async def list(self) -> list[StoredObject]:
+    async def list(self, prefix: str = "") -> list[StoredObject]:
+        check_prefix(prefix)
+        base = self._root / prefix if prefix else self._root
         out: list[StoredObject] = []
         try:
             client = await self.connect()
@@ -153,13 +155,13 @@ class FtpStorage:
             raise self.err("connect", e) from e
         try:
             # No exists() pre-check: it is wrong for "/" on servers without MLST.
-            async for path, info in client.list(self._root, recursive=True):
+            async for path, info in client.list(base, recursive=True):
                 if info.get("type") != "file" or path.name.endswith(PARTIAL):
                     continue
                 key = path.relative_to(self._root).as_posix()
                 out.append(StoredObject(key, self._size(key, info)))
         except aioftp.StatusCodeError as e:
-            # 550 before anything was listed means the root does not exist yet.
+            # 550 before anything was listed means the directory does not exist yet.
             if out or "550" not in {str(c) for c in e.received_codes}:
                 raise self.err("list", e) from e
             return []

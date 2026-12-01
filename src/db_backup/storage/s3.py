@@ -9,7 +9,7 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from db_backup.config import S3Target
-from db_backup.storage.base import StorageError, StoredObject, Writer
+from db_backup.storage.base import StorageError, StoredObject, Writer, check_prefix
 
 PART_SIZE = 8 * 1024 * 1024
 PARTIAL = ".partial"
@@ -152,12 +152,14 @@ class S3Storage:
     async def open_writer(self, key: str) -> Writer:
         return _S3Writer(self, self._full(key))
 
-    async def list(self) -> list[StoredObject]:
+    async def list(self, prefix: str = "") -> list[StoredObject]:
+        check_prefix(prefix)
         out: list[StoredObject] = []
         try:
             async with self.client() as c:
                 paginator = c.get_paginator("list_objects_v2")
-                async for page in paginator.paginate(Bucket=self.bucket, Prefix=self._prefix):
+                full = self._prefix + prefix
+                async for page in paginator.paginate(Bucket=self.bucket, Prefix=full):
                     for obj in page.get("Contents", []):
                         k = obj["Key"][len(self._prefix) :]
                         if k and not k.endswith(PARTIAL):

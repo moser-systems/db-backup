@@ -125,7 +125,7 @@ async def test_reconcile_protects_live_attempt(cache: Cache, tmp_path: Path) -> 
     class RecordingDuringList:
         name = "nas"
 
-        async def list(self) -> list[StoredObject]:
+        async def list(self, prefix: str = "") -> list[StoredObject]:
             await cache.record_result(result("j", "shop", "nas", ago=-timedelta(seconds=5)))
             return []
 
@@ -142,11 +142,11 @@ class BlockingStorage:
         self.release = asyncio.Event()
         self.calls = 0
 
-    async def list(self) -> list[StoredObject]:
+    async def list(self, prefix: str = "") -> list[StoredObject]:
         self.calls += 1
         self.started.set()
         await self.release.wait()
-        return await self.inner.list()
+        return await self.inner.list(prefix)
 
 
 async def wait_for(cond: object, timeout: float = 2.0) -> None:
@@ -209,7 +209,7 @@ async def test_reconciler_survives_errors(cache: Cache, tmp_path: Path) -> None:
     class Exploding:
         name = "nas"
 
-        async def list(self) -> list[StoredObject]:
+        async def list(self, prefix: str = "") -> list[StoredObject]:
             return []
 
     async def boom(*args: object, **kwargs: object) -> None:

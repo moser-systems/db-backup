@@ -69,3 +69,7 @@ async def test_ftp_abort_removes_partial(cfg_factory):
 
 async def test_ftp_list_ignores_partial_returns_foreign(cfg_factory):
     await ftp_cases.case_list_ignores_partial_returns_foreign(cfg_factory)
+
+
+async def test_ftp_prefix_contract(cfg_factory):
+    await ftp_cases.case_prefix_contract(cfg_factory)

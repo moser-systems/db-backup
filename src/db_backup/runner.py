@@ -3,7 +3,10 @@
 Invariants:
 - A target is ``ok`` only if the dump exited 0 *and* that target's writer committed.
 - Anything else aborts the writer (no visible object) and records an ``ErrorCategory``.
-- Retention runs only for targets that committed in this run.
+- Retention runs only for targets that committed in this run. In ``run_job`` it runs
+  after the result is recorded and outside the job deadline (bounded by
+  ``RETENTION_TIMEOUT`` per database), so it can never turn a committed backup into
+  ``timeout``.
 - Raw stderr / storage error messages go to the log only, never into results.
 """
 
@@ -34,6 +37,7 @@ logger = logging.getLogger(__name__)
 
 CHUNK_SIZE = 1024 * 1024
 STDERR_TAIL = 64 * 1024
+RETENTION_TIMEOUT = 300.0  # seconds per database (all its committed targets)
 
 
 def utcnow() -> datetime:
@@ -188,6 +192,43 @@ async def backup_database(
     *,
     clock: Callable[[], datetime] = utcnow,
 ) -> DatabaseResult:
+    """Dump ``database`` to all job targets, then apply retention on committed targets."""
+    result = await _dump_database(job, database, dumper, storages, clock=clock)
+    await _retain(job, result, storages)
+    return result
+
+
+async def _retain(job: Job, result: DatabaseResult, storages: Mapping[str, Storage]) -> None:
+    """Best-effort, bounded retention for the targets that committed ``result``."""
+    log = {"job": job.name, "database": result.database}
+    try:
+        async with asyncio.timeout(RETENTION_TIMEOUT):
+            for t in result.targets:
+                if not t.ok:
+                    continue
+                try:
+                    deleted = await apply_retention(
+                        storages[t.target], job.name, result.database, job.retention.keep_last
+                    )
+                except Exception as e:
+                    logger.error("retention failed: %s", e, extra=log | {"target": t.target})
+                else:
+                    if deleted:
+                        logger.info(
+                            "retention deleted %s", deleted, extra=log | {"target": t.target}
+                        )
+    except TimeoutError:
+        logger.error("retention failed: timed out after %ss", RETENTION_TIMEOUT, extra=log)
+
+
+async def _dump_database(
+    job: Job,
+    database: str,
+    dumper: Dumper,
+    storages: Mapping[str, Storage],
+    *,
+    clock: Callable[[], datetime] = utcnow,
+) -> DatabaseResult:
     started = clock()
     log = {"job": job.name, "database": database}
     if not is_valid_database_name(database):
@@ -242,17 +283,6 @@ async def backup_database(
         # Anything still in `writers` was not committed: never leave it visible.
         await _abort_all(writers, log)
 
-    for target in sizes:
-        try:
-            deleted = await apply_retention(
-                storages[target], job.name, database, job.retention.keep_last
-            )
-        except Exception as e:
-            logger.error("retention failed: %s", e, extra=log | {"target": target})
-        else:
-            if deleted:
-                logger.info("retention deleted %s", deleted, extra=log | {"target": target})
-
     results = [
         TargetResult(target, True, sizes[target], key, None)
         if target in sizes
@@ -285,7 +315,7 @@ async def _commit_all(
 async def apply_retention(storage: Storage, job: str, database: str, keep_last: int) -> list[str]:
     refs = [
         ref
-        for obj in await storage.list()
+        for obj in await storage.list(prefix=f"{job}/{database}/")
         if (ref := parse_backup_key(obj.key)) is not None
         and ref.job == job
         and ref.database == database
@@ -313,8 +343,8 @@ async def run_job(
 ) -> None:
     """Back up every selected database of ``job`` sequentially, recording each result.
 
-    One deadline (``job.timeout``) covers discovery and all dumps; recording itself
-    runs outside it so a finished result is never lost to the timeout.
+    One deadline (``job.timeout``) covers discovery and all dumps; recording and
+    retention run outside it so a finished result is never lost to the timeout.
     """
     deadline = asyncio.get_running_loop().time() + job.timeout.total_seconds()
     log = {"job": job.name}
@@ -333,15 +363,16 @@ async def run_job(
         await recorder.record_job_failure(job.name, ErrorCategory.TIMEOUT, clock())
         return
 
+    committed: list[DatabaseResult] = []
     for database in select_databases(available, job.databases, job.exclude):
         started = clock()
         try:
             async with asyncio.timeout_at(deadline):
-                result = await backup_database(job, database, dumper, storages, clock=clock)
+                result = await _dump_database(job, database, dumper, storages, clock=clock)
         except TimeoutError:
             logger.error("job timed out", extra=log | {"database": database})
             await recorder.record(_timed_out(job, database, started, clock()))
-            return
+            break
         except Exception:
             # Unexpected bug: record a failure rather than nothing, keep going.
             logger.exception("backup crashed", extra=log | {"database": database})
@@ -350,3 +381,10 @@ async def run_job(
             ]
             result = DatabaseResult(job.name, database, started, clock(), targets)
         await recorder.record(result)
+        if any(t.ok for t in result.targets):
+            committed.append(result)
+
+    # Outside the deadline: retention can never turn a committed backup into `timeout`
+    # nor starve the remaining databases.
+    for result in committed:
+        await _retain(job, result, storages)

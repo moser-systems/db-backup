@@ -1,3 +1,4 @@
+import asyncio
 import gzip
 import os
 import time
@@ -268,3 +269,54 @@ async def test_explicit_list_skips_discovery(tmp_path):
     assert dumper.dumped == ["shop", "crm"]
     assert [r.database for r in recorder.results] == ["shop", "crm"]
     assert all(t.ok for r in recorder.results for t in r.targets)
+
+
+class SlowListStorage(LocalStorage):
+    """LocalStorage whose ``list()`` (retention) is slow; records the prefixes asked for."""
+
+    def __init__(self, name, root, delay: float) -> None:
+        super().__init__(name, root)
+        self.delay = delay
+        self.prefixes: list[str] = []
+
+    async def list(self, prefix: str = ""):
+        self.prefixes.append(prefix)
+        await asyncio.sleep(self.delay)
+        return await super().list(prefix)
+
+
+async def test_retention_lists_only_the_database_prefix(tmp_path):
+    storage = SlowListStorage("a", tmp_path, 0)
+    seed(tmp_path, "main", "shop", 1)
+    seed(tmp_path, "main", "shop", 2)
+    seed(tmp_path, "main", "crm", 1)
+    deleted = await apply_retention(storage, "main", "shop", 1)
+    assert storage.prefixes == ["main/shop/"]
+    assert len(deleted) == 1
+
+
+async def test_slow_retention_does_not_turn_committed_into_timeout(tmp_path):
+    storage = SlowListStorage("a", tmp_path, 0.4)
+    recorder = RecordingRecorder()
+    job = make_job(databases=("shop", "crm"), timeout=timedelta(seconds=0.3))
+    await run_job(job, FakeDumper("print('x')"), {"a": storage}, recorder, clock=fixed_clock())
+    assert [(r.database, [(t.ok, t.error) for t in r.targets]) for r in recorder.results] == [
+        ("shop", [(True, None)]),
+        ("crm", [(True, None)]),
+    ]
+    assert sorted(storage.prefixes) == ["main/crm/", "main/shop/"]  # retention still ran
+
+
+async def test_retention_is_bounded(tmp_path, monkeypatch, caplog):
+    import db_backup.runner as runner_mod
+
+    monkeypatch.setattr(runner_mod, "RETENTION_TIMEOUT", 0.1)
+    storage = SlowListStorage("a", tmp_path, 30)
+    recorder = RecordingRecorder()
+    t0 = time.monotonic()
+    await run_job(
+        make_job(), FakeDumper("print('x')"), {"a": storage}, recorder, clock=fixed_clock()
+    )
+    assert time.monotonic() - t0 < 5
+    assert [[t.ok for t in r.targets] for r in recorder.results] == [[True]]
+    assert "retention failed" in caplog.text

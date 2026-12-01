@@ -80,6 +80,7 @@ def cfg_factory(ftp_server: tuple[str, int, Path]) -> Callable[[str], FtpTarget]
     "case",
     [
         ftp_cases.case_contract,
+        ftp_cases.case_prefix_contract,
         ftp_cases.case_root_isolation,
         ftp_cases.case_list_ignores_partial_returns_foreign,
         ftp_cases.case_list_missing_root_is_empty,

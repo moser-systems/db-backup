@@ -5,7 +5,7 @@ import os
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
-from db_backup.storage.base import StorageError, StoredObject, Writer
+from db_backup.storage.base import StorageError, StoredObject, Writer, check_prefix
 
 PARTIAL = ".partial"
 
@@ -81,19 +81,21 @@ class LocalStorage:
             raise StorageError(f"open failed: {e}") from e
         return _LocalWriter(final, fh)
 
-    def _list(self) -> list[StoredObject]:
-        if not self.root.is_dir():
+    def _list(self, prefix: str) -> list[StoredObject]:
+        base = self.root / prefix if prefix else self.root
+        if not base.is_dir():
             return []
         out = [
             StoredObject(p.relative_to(self.root).as_posix(), p.stat().st_size)
-            for p in self.root.rglob("*")
+            for p in base.rglob("*")
             if p.is_file() and not p.name.endswith(PARTIAL)
         ]
         return sorted(out, key=lambda o: o.key)
 
-    async def list(self) -> list[StoredObject]:
+    async def list(self, prefix: str = "") -> list[StoredObject]:
+        check_prefix(prefix)
         try:
-            return await asyncio.to_thread(self._list)
+            return await asyncio.to_thread(self._list, prefix)
         except OSError as e:
             raise StorageError(f"list failed: {e}") from e
 
