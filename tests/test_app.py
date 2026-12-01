@@ -1,0 +1,262 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from db_backup import __main__ as cli
+from db_backup.app import create_app, make_job_runner
+from db_backup.config import AppConfig
+from db_backup.naming import backup_key
+from db_backup.storage.base import Storage, StoredObject
+from db_backup.storage.local import LocalStorage
+from tests.fakes import FailingStorage, FakeDumper
+
+POLL_TIMEOUT = 10.0
+
+
+def config(tmp_path: Path, **server: Any) -> AppConfig:
+    return AppConfig.model_validate(
+        {
+            "server": {"cache_path": str(tmp_path / "cache" / "state.sqlite"), **server},
+            "targets": {"nas": {"type": "local", "path": str(tmp_path / "nas")}},
+            "servers": {"db1": {"type": "mariadb", "host": "h", "user": "u", "password": "p"}},
+            "jobs": [
+                {
+                    "name": "j",
+                    "server": "db1",
+                    "databases": ["shop"],
+                    "targets": ["nas"],
+                    "compression": "none",
+                }
+            ],
+        }
+    )
+
+
+def client_for(app: FastAPI) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+
+
+async def wait_rebuilt(client: httpx.AsyncClient) -> dict[str, Any]:
+    async with asyncio.timeout(POLL_TIMEOUT):
+        while True:
+            body: dict[str, Any] = (await client.get("/api/v1/status")).json()
+            if not body["rebuilding"]:
+                return body
+            await asyncio.sleep(0.02)
+
+
+async def test_lifespan_fresh_cache_triggers_rebuild(tmp_path: Path) -> None:
+    cfg = config(tmp_path)
+    ts = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=1)
+    key = backup_key("j", "shop", ts, "sql")
+    (tmp_path / "nas" / key).parent.mkdir(parents=True)
+    (tmp_path / "nas" / key).write_bytes(b"x" * 42)
+
+    app = create_app(cfg, dumper_factory=lambda s: FakeDumper(), start_background=True)
+    async with app.router.lifespan_context(app), client_for(app) as client:
+        body = await wait_rebuilt(client)
+        assert [(e["database"], e["target"], e["status"]) for e in body["entries"]] == [
+            ("shop", "nas", "ok")
+        ]
+        assert body["entries"][0]["size"] == 42
+        assert body["last_reconcile_at"] is not None
+        assert (await client.get("/healthz")).status_code == 200
+        scheduler = app.state.scheduler
+        task = app.state.reconciler_task
+    assert not scheduler.is_alive()
+    assert task.done()
+
+
+class BlockingStorage:
+    """Storage whose ``list()`` blocks until released."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.release = asyncio.Event()
+        self.closed = False
+
+    async def open_writer(self, key: str) -> Any:
+        raise NotImplementedError
+
+    async def list(self) -> list[StoredObject]:
+        await self.release.wait()
+        return []
+
+    async def delete(self, key: str) -> None:
+        return None
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+async def test_fresh_cache_is_rebuilding_before_serving(tmp_path: Path) -> None:
+    storage = BlockingStorage("nas")
+    storages: dict[str, Storage] = {"nas": storage}
+    app = create_app(config(tmp_path), storages=storages, start_background=True)
+    async with app.router.lifespan_context(app), client_for(app) as client:
+        body = (await client.get("/api/v1/status")).json()
+        assert body["rebuilding"] is True
+        assert [e["status"] for e in body["entries"]] == ["unknown"]
+        metrics = (await client.get("/metrics")).text
+        assert "dbbackup_cache_rebuilding 1.0" in metrics
+        assert "dbbackup_last_success_timestamp_seconds{" not in metrics
+        storage.release.set()
+        body = await wait_rebuilt(client)
+        assert [e["status"] for e in body["entries"]] == ["overdue"]
+
+
+async def test_existing_cache_does_not_rebuild(tmp_path: Path) -> None:
+    cfg = config(tmp_path)
+    app = create_app(cfg, start_background=False)
+    async with app.router.lifespan_context(app):
+        pass  # creates a valid cache file
+    storage = BlockingStorage("nas")  # would block forever if listed
+    app = create_app(cfg, storages={"nas": storage}, start_background=True)
+    async with app.router.lifespan_context(app), client_for(app) as client:
+        body = (await client.get("/api/v1/status")).json()
+        assert body["rebuilding"] is False
+        assert [e["status"] for e in body["entries"]] == ["overdue"]
+
+
+async def test_shutdown_cancels_blocked_reconcile_and_closes(tmp_path: Path) -> None:
+    storage = BlockingStorage("nas")
+    app = create_app(config(tmp_path), storages={"nas": storage}, start_background=True)
+    async with asyncio.timeout(5):
+        async with app.router.lifespan_context(app):
+            task = app.state.reconciler_task
+            await asyncio.sleep(0.05)
+            assert not task.done()
+    assert task.cancelled()
+    assert not app.state.scheduler.is_alive()
+    # Storages passed in by the caller stay owned by the caller.
+    assert storage.closed is False
+
+
+async def test_built_storages_are_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    closed: list[str] = []
+
+    async def close(self: LocalStorage) -> None:
+        closed.append(self.name)
+
+    monkeypatch.setattr(LocalStorage, "close", close)
+    app = create_app(config(tmp_path), start_background=False)
+    async with app.router.lifespan_context(app):
+        assert set(app.state.storages) == {"nas"}
+        assert app.state.reconciler_task is None
+    assert closed == ["nas"]
+
+
+async def test_job_runner_counts_each_run_once(tmp_path: Path) -> None:
+    cfg = config(tmp_path)
+    storages: dict[str, Storage] = {"nas": LocalStorage("nas", tmp_path / "nas")}
+    app = create_app(cfg, storages=storages, start_background=False)
+    async with app.router.lifespan_context(app), client_for(app) as client:
+        run = make_job_runner(
+            lambda s: FakeDumper("import sys; sys.stdout.write('dump')"),
+            storages,
+            app.state.state,
+        )
+        await run(cfg.resolved_jobs()[0])
+        text = (await client.get("/metrics")).text
+        assert 'dbbackup_runs_total{job="j",status="ok"} 1.0' in text
+        body = (await client.get("/api/v1/status")).json()
+        assert body["entries"][0]["status"] == "ok"
+
+
+async def test_job_runner_uses_only_job_targets(tmp_path: Path) -> None:
+    cfg = config(tmp_path)
+    bad = FailingStorage("other")
+    storages: dict[str, Storage] = {"nas": LocalStorage("nas", tmp_path / "nas"), "other": bad}
+    app = create_app(cfg, storages=storages, start_background=False)
+    async with app.router.lifespan_context(app):
+        run = make_job_runner(lambda s: FakeDumper("print('x')"), storages, app.state.state)
+        await run(cfg.resolved_jobs()[0])
+    assert bad.writers == []
+
+
+# --- CLI ---------------------------------------------------------------------
+
+
+def test_main_config_error_exits_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DB_BACKUP_CONFIG", str(tmp_path / "missing.yaml"))
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 2
+    assert "cannot read config" in capsys.readouterr().err
+
+
+def test_main_runs_uvicorn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "server:\n  host: 127.0.0.1\n  port: 9123\n"
+        f"  cache_path: {tmp_path / 'state.sqlite'}\n"
+        "targets:\n  nas: {type: local, path: /x}\n"
+        "servers:\n  db1: {type: mariadb, host: h, user: u, password: p}\n"
+        "jobs:\n  - {name: j, server: db1, databases: '*', targets: [nas]}\n"
+    )
+    monkeypatch.setenv("DB_BACKUP_CONFIG", str(path))
+    calls: list[tuple[Any, dict[str, Any]]] = []
+    monkeypatch.setattr(cli.uvicorn, "run", lambda app, **kw: calls.append((app, kw)))
+    root = logging.getLogger()
+    saved = (root.handlers[:], root.level)
+    try:
+        cli.main()
+        assert any(isinstance(h.formatter, cli.JsonFormatter) for h in root.handlers)
+    finally:
+        root.handlers[:], _ = saved
+        root.setLevel(saved[1])
+    assert len(calls) == 1
+    app, kw = calls[0]
+    assert isinstance(app, FastAPI)
+    assert kw == {"host": "127.0.0.1", "port": 9123, "log_config": None}
+
+
+def test_json_formatter_includes_extra() -> None:
+    record = logging.LogRecord(
+        "db_backup.runner", logging.INFO, __file__, 1, "done %s", ("x",), None
+    )
+    record.job = "j"
+    record.database = "shop"
+    record.target = "nas"
+    out = json.loads(cli.JsonFormatter().format(record))
+    assert out["level"] == "INFO"
+    assert out["logger"] == "db_backup.runner"
+    assert out["message"] == "done x"
+    assert out["job"] == "j" and out["database"] == "shop" and out["target"] == "nas"
+    assert "timestamp" in out
+    assert "args" not in out and "msg" not in out
+
+
+def test_json_formatter_drops_uvicorn_color_message() -> None:
+    record = logging.LogRecord("uvicorn.error", logging.INFO, __file__, 1, "started", (), None)
+    record.color_message = "\x1b[36mstarted\x1b[0m"
+    assert "color_message" not in json.loads(cli.JsonFormatter().format(record))
+
+
+def test_json_formatter_exception() -> None:
+    try:
+        raise ValueError("boom")
+    except ValueError:
+        exc_info = sys.exc_info()
+    record = logging.LogRecord("x", logging.ERROR, __file__, 1, "failed", (), exc_info)
+    out = json.loads(cli.JsonFormatter().format(record))
+    assert "ValueError: boom" in out["exc_info"]
+
+
+def test_import_does_not_configure_logging() -> None:
+    root = logging.getLogger()
+    assert not any(isinstance(h.formatter, cli.JsonFormatter) for h in root.handlers)
