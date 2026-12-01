@@ -1,0 +1,44 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- Central backup service for MariaDB and PostgreSQL: one long-running process replaces one
+  cron/Nomad batch job per database.
+- YAML configuration with `${VAR}` interpolation from the environment / `.env`; secrets never live
+  in the YAML. Validated at startup (fail fast).
+- Cron schedules per job (timezone aware, DST safe), no catch-up of missed runs, overlapping runs
+  skipped, global concurrency limit.
+- Database discovery with `databases: "*"` (system databases and `exclude` globs skipped), so new
+  databases are backed up without a config change; explicit database lists skip discovery.
+- Streaming dumps (`mariadb-dump`, `pg_dump --format=custom`) compressed with zstd or gzip and
+  written to several targets in parallel: S3-compatible storage, local volume, FTP/FTPS.
+- Atomic uploads (`.partial` + rename, S3 multipart complete) — incomplete dumps never count as
+  backups.
+- Per target retention (`keep_last`), only after a successful run and never below one backup.
+- Disposable SQLite status cache with run history; rebuilt from the storage targets when missing,
+  corrupt or outdated, and reconciled periodically.
+- Prometheus metrics (`dbbackup_*`) including last success per job × database × target, expected
+  interval, cache rebuild state; sample alert rules and scrape config (`honor_labels: true`).
+- Startup grace period: jobs that have not run yet are reported `unknown` instead of alerting.
+- Public read-only web UI (Tabler) with status overview, filters and per-job history, plus a
+  read-only JSON API (`/api/v1/status`, `/api/v1/jobs`) and `/healthz`.
+- JSON logging; credentials, hosts and paths are kept out of the UI, API and metric labels.
+- Container image (Python 3.14 slim, MariaDB and PostgreSQL clients), docker-compose playground,
+  Nomad service job example.
+- GitHub Actions CI (lint, type check, unit and Docker-based integration tests), multi-arch
+  container image published to `ghcr.io/moser-systems/db-backup`, Renovate for dependency updates.
+- Licensed under the Apache License 2.0.
+
+### Security
+
+- Database names from discovery are validated and passed to `pg_dump` as a quoted conninfo value,
+  so a crafted database name cannot redirect the connection or inject client options.
+
+[Unreleased]: https://github.com/moser-systems/db-backup/commits/main

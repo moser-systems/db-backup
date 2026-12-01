@@ -270,6 +270,11 @@ uv run pytest -m integration         # needs Docker (testcontainers)
 uv run ruff check . && uv run mypy src
 ```
 
+Record user-facing changes in [CHANGELOG.md](CHANGELOG.md) under `Unreleased`
+([Keep a Changelog](https://keepachangelog.com/en/1.1.0/)). On release, rename that section to the
+new version with its date, bump `version` in `pyproject.toml` and push a `vX.Y.Z` tag — the image
+workflow then publishes `X.Y.Z` and `X.Y` image tags.
+
 ### CI and dependency updates
 
 - `.github/workflows/ci.yml` runs lint (`ruff check`, `ruff format --check`), `mypy`, unit tests on
