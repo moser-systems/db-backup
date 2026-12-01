@@ -26,6 +26,9 @@ job "db-backup" {
       name     = "db-backup"
       port     = "http"
       provider = "consul" # use "nomad" for Nomad-native service discovery
+      # Tags for Prometheus Consul discovery. The scrape job MUST set honor_labels: true
+      # (see deploy/prometheus/scrape.yml), otherwise the `job` label of our series is
+      # renamed to `exported_job` and the DbBackupMissing alert silently breaks.
       tags     = ["prometheus", "metrics", "prometheus.path=/metrics"]
 
       check {

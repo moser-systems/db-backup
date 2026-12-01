@@ -185,8 +185,25 @@ registration with a `/healthz` check and tags for Prometheus discovery.
 
 ### Prometheus
 
-Scrape `/metrics` (job name `db-backup` so that `DbBackupDown` matches) and load
-`deploy/prometheus/alerts.yml` as a rule file.
+Use the scrape config in `deploy/prometheus/scrape.yml` (static target plus a Consul discovery
+variant) and load `deploy/prometheus/alerts.yml` as a rule file. The scrape job must be named
+`db-backup` (so that `DbBackupDown` matches `up{job="db-backup"}`) and **must set
+`honor_labels: true`**:
+
+```yaml
+scrape_configs:
+  - job_name: db-backup
+    honor_labels: true
+    static_configs:
+      - targets: ["db-backup:8080"]
+```
+
+Why: every db-backup series carries a `job` label holding the *backup* job name. With Prometheus'
+default `honor_labels: false` that label is renamed to `exported_job` and all series get
+`job="db-backup"`. `DbBackupMissing` joins on `job` (`on(job) group_left`), so with two or more
+backup jobs the join finds duplicate series and the alert never fires, and the annotations show
+`db-backup` instead of the job name. `up{job="db-backup"}` keeps working with `honor_labels: true`
+because `up` is created from the target labels.
 
 ## Restore
 

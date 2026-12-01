@@ -37,3 +37,13 @@ def test_deploy_files_exist() -> None:
 def test_compose_config_loads() -> None:
     env = {k: v for k, v in dotenv_values(DEPLOY / ".env.example").items() if v is not None}
     assert load_config(DEPLOY / "config.compose.yaml", env).resolved_jobs()
+
+
+def test_scrape_config_honors_labels() -> None:
+    # Our series carry a `job` label; without honor_labels Prometheus renames it to
+    # `exported_job` and DbBackupMissing's `on(job)` match breaks.
+    doc = yaml.safe_load((DEPLOY / "prometheus" / "scrape.yml").read_text())
+    [cfg] = doc["scrape_configs"]
+    assert cfg["job_name"] == "db-backup"
+    assert cfg["honor_labels"] is True
+    assert cfg["metrics_path"] == "/metrics"

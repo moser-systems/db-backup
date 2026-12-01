@@ -1,3 +1,7 @@
+# Requires the scrape config in deploy/prometheus/scrape.yml (honor_labels: true):
+# the `job` label in these rules is db-backup's backup job name. With Prometheus'
+# default honor_labels: false it becomes `exported_job`, `on(job)` matches duplicate
+# series and DbBackupMissing never fires. DbBackupDown uses the scrape job's `up`.
 groups:
   - name: db-backup
     rules:
