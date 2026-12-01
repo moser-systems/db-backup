@@ -7,6 +7,7 @@ Reuses the API's view models so UI and API always show the same data. Unknown
 from __future__ import annotations
 
 from datetime import datetime
+from functools import cache
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
@@ -15,6 +16,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
+from markupsafe import Markup
 
 from db_backup import __version__
 from db_backup.api import JobDetail, RunOut, StatusEntryOut, job_summary, status_response
@@ -27,6 +29,7 @@ from db_backup.status import Status
 PACKAGE_DIR = Path(__file__).parent
 TEMPLATES_DIR = PACKAGE_DIR / "templates"
 STATIC_DIR = PACKAGE_DIR / "static"
+ICONS_DIR = STATIC_DIR / "tabler-icons"
 
 _SORT_ORDER = {Status.FAILED: 0, Status.OVERDUE: 1, Status.UNKNOWN: 2, Status.OK: 3}
 _UNITS = ("B", "KiB", "MiB", "GiB", "TiB", "PiB")
@@ -55,10 +58,27 @@ def duration(seconds: float) -> str:
     return f"{s // 3600} h {(s % 3600) // 60} min"
 
 
+@cache
+def _icon_svg(name: str) -> str:
+    path = ICONS_DIR / f"{name}.svg"
+    if not path.is_file():
+        raise KeyError(f"icon {name!r} is not vendored (scripts/vendor_tabler_icons.sh)")
+    return " ".join(path.read_text().split())  # one line, so it can sit inside inline markup
+
+
+def icon(name: str, extra_class: str = "") -> Markup:
+    """Inline Tabler icon (inherits the text colour, works offline and in dark mode)."""
+    svg = _icon_svg(name)
+    classes = f"icon icon-tabler {extra_class}".rstrip()
+    svg = svg.replace('class="icon icon-tabler', f'aria-hidden="true" class="{classes}', 1)
+    return Markup(svg)  # noqa: S704 - vendored SVG files, no user input
+
+
 def make_templates() -> Jinja2Templates:
     templates = Jinja2Templates(directory=TEMPLATES_DIR)
     templates.env.filters["filesize"] = filesize
     templates.env.filters["duration"] = duration
+    templates.env.globals["icon"] = icon
     return templates
 
 
@@ -86,6 +106,7 @@ def _context(request: Request, now: datetime, **extra: Any) -> dict[str, Any]:
     return {
         "version": __version__,
         "now": now,
+        "nav": "overview",  # every UI page belongs to the overview menu entry
         "lang": tr.lang,
         "langs": LANGS,
         "lang_url": lambda lang: _lang_url(request, lang),

@@ -2,15 +2,22 @@
 {% from "_entries.html" import entries_table %}
 {% block content %}
 {% if snap.rebuilding %}
-<div class="alert alert-info" role="alert">{{ t("index.rebuilding") }}</div>
+<div class="alert alert-info" role="alert">{{ icon("history", "alert-icon") }}{{ t("index.rebuilding") }}</div>
 {% endif %}
 <div class="row row-deck row-cards mb-3">
-  {% for key, color in [("ok", "green"), ("overdue", "yellow"), ("failed", "red"), ("unknown", "secondary")] %}
+  {% for key, color, icon_name in [("ok", "green", "circle-check"), ("overdue", "yellow", "clock-exclamation"), ("failed", "red", "alert-triangle"), ("unknown", "secondary", "help-circle")] %}
   <div class="col-6 col-md-3">
-    <a class="card card-sm text-decoration-none{% if active == key %} border-{{ color }}{% endif %}" href="/?status={{ key }}">
+    <a class="card card-sm card-link text-decoration-none{% if active == key %} border-{{ color }}{% endif %}" href="/?status={{ key }}">
       <div class="card-body">
-        <div class="subheader">{{ t("status." ~ key) }}</div>
-        <div class="h1 mb-0 text-{{ color }}" data-count="{{ key }}">{{ snap.counts[key] }}</div>
+        <div class="row align-items-center">
+          <div class="col-auto">
+            <span class="avatar bg-{{ color }}-lt text-{{ color }}">{{ icon(icon_name) }}</span>
+          </div>
+          <div class="col">
+            <div class="subheader">{{ t("status." ~ key) }}</div>
+            <div class="h1 mb-0 text-{{ color }}" data-count="{{ key }}">{{ snap.counts[key] }}</div>
+          </div>
+        </div>
       </div>
     </a>
   </div>
@@ -19,7 +26,7 @@
 <div class="card">
   <div class="card-header">
     <h3 class="card-title">{{ t("index.backups") }}{% if active %} <span class="text-secondary">({{ t("index.filter") }}: {{ t("status." ~ active) }})</span>{% endif %}</h3>
-    {% if active %}<div class="card-actions"><a href="/">{{ t("index.reset_filter") }}</a></div>{% endif %}
+    {% if active %}<div class="card-actions"><a href="/" class="btn btn-sm">{{ icon("filter-off") }}{{ t("index.reset_filter") }}</a></div>{% endif %}
   </div>
   {{ entries_table(t, rel, entries, now, local) }}
 </div>

@@ -30,31 +30,74 @@
   <link rel="icon" type="image/svg+xml" href="/static/logo.svg">
   <link rel="stylesheet" href="/static/tabler/tabler.min.css">
   <style>
-    [data-theme-pref="system"] [data-theme-choice="system"],
-    [data-theme-pref="light"] [data-theme-choice="light"],
-    [data-theme-pref="dark"] [data-theme-choice="dark"] { background: var(--tblr-primary); color: #fff; }
+    /* The theme toggle shows the icon of the current choice; the menu marks it with a check. */
+    .theme-current, .theme-check { display: none; }
+    [data-theme-pref="system"] .theme-current-system,
+    [data-theme-pref="light"] .theme-current-light,
+    [data-theme-pref="dark"] .theme-current-dark,
+    [data-theme-pref="system"] [data-theme-choice="system"] .theme-check,
+    [data-theme-pref="light"] [data-theme-choice="light"] .theme-check,
+    [data-theme-pref="dark"] [data-theme-choice="dark"] .theme-check { display: inline-block; }
+    .navbar-brand img { border-radius: .5rem; }
   </style>
 </head>
 <body>
 <div class="page">
   <header class="navbar navbar-expand-md d-print-none">
     <div class="container-xl">
-      <a class="navbar-brand" href="/">
+      <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar-menu"
+              aria-controls="navbar-menu" aria-expanded="false" aria-label="{{ t('nav.toggle') }}">
+        <span class="navbar-toggler-icon"></span>
+      </button>
+      <a class="navbar-brand navbar-brand-autodark pe-0 pe-md-3" href="/">
         <img src="/static/logo.svg" alt="" width="32" height="32" class="me-2">{{ t("app.title") }}
       </a>
-      <div class="navbar-nav flex-row order-md-last gap-2">
-        <div class="btn-group btn-group-sm" role="group" aria-label="{{ t('theme.label') }}">
-          {% for choice in ["system", "light", "dark"] %}
-          <button type="button" class="btn" data-theme-choice="{{ choice }}"
-                  onclick="dbBackupSetTheme('{{ choice }}')">{{ t("theme." ~ choice) }}</button>
-          {% endfor %}
+      <div class="navbar-nav flex-row order-md-last">
+        <div class="nav-item dropdown">
+          <a href="#" class="nav-link px-2" data-bs-toggle="dropdown" role="button" aria-expanded="false"
+             aria-label="{{ t('theme.label') }}" title="{{ t('theme.label') }}">
+            {{ icon("device-desktop", "theme-current theme-current-system") }}
+            {{ icon("sun", "theme-current theme-current-light") }}
+            {{ icon("moon", "theme-current theme-current-dark") }}
+          </a>
+          <div class="dropdown-menu dropdown-menu-end dropdown-menu-arrow">
+            <h6 class="dropdown-header">{{ t("theme.label") }}</h6>
+            {% for choice, icon_name in [("system", "device-desktop"), ("light", "sun"), ("dark", "moon")] %}
+            <button type="button" class="dropdown-item" data-theme-choice="{{ choice }}"
+                    onclick="dbBackupSetTheme('{{ choice }}')">
+              {{ icon(icon_name, "dropdown-item-icon") }}{{ t("theme." ~ choice) }}
+              {{ icon("check", "ms-auto theme-check") }}
+            </button>
+            {% endfor %}
+          </div>
         </div>
-        <div class="btn-group btn-group-sm" role="group" aria-label="{{ t('app.language') }}">
-          {% for code in langs %}
-          <a class="btn{% if code == lang %} btn-primary{% endif %}" href="{{ lang_url(code) }}"
-             hreflang="{{ code }}"{% if code == lang %} aria-current="true"{% endif %}>{{ code | upper }}</a>
-          {% endfor %}
+        <div class="nav-item dropdown">
+          <a href="#" class="nav-link px-2" data-bs-toggle="dropdown" role="button" aria-expanded="false"
+             aria-label="{{ t('app.language') }}" title="{{ t('app.language') }}">
+            {{ icon("language") }}<span class="ms-1 text-uppercase">{{ lang }}</span>
+          </a>
+          <div class="dropdown-menu dropdown-menu-end dropdown-menu-arrow">
+            <h6 class="dropdown-header">{{ t("app.language") }}</h6>
+            {% for code, name in [("en", "English"), ("de", "Deutsch")] if code in langs %}
+            <a class="dropdown-item{% if code == lang %} active{% endif %}" href="{{ lang_url(code) }}"
+               hreflang="{{ code }}"{% if code == lang %} aria-current="true"{% endif %}>
+              <span class="badge bg-secondary-lt me-2 text-uppercase">{{ code }}</span>{{ name }}
+            </a>
+            {% endfor %}
+          </div>
         </div>
+      </div>
+      <div class="collapse navbar-collapse" id="navbar-menu">
+        <ul class="navbar-nav">
+          {% for key, href, icon_name in [("overview", "/", "layout-dashboard"), ("api", "/docs", "api"), ("metrics", "/metrics", "chart-line")] %}
+          <li class="nav-item{% if nav == key %} active{% endif %}">
+            <a class="nav-link" href="{{ href }}"{% if nav == key %} aria-current="page"{% endif %}>
+              <span class="nav-link-icon d-md-none d-lg-inline-block">{{ icon(icon_name) }}</span>
+              <span class="nav-link-title">{{ t("nav." ~ key) }}</span>
+            </a>
+          </li>
+          {% endfor %}
+        </ul>
       </div>
     </div>
   </header>

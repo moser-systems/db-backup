@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Web UI in English and German: language from `?lang=`, a remembered choice (cookie) or the
   browser's `Accept-Language`, English by default; EN/DE switcher in the navbar.
 - Light and dark mode with a System / Light / Dark switcher; defaults to the system setting.
+- Redesigned top menu: Overview, API docs and Metrics entries, theme and language dropdowns.
+- Tabler icons (vendored SVGs, inlined) in the menu, status cards and job page.
 
 ### Changed
 

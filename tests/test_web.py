@@ -4,12 +4,13 @@ import re
 from pathlib import Path
 
 import httpx
+import pytest
 from fastapi import FastAPI
 
 from db_backup.app import create_app
 from db_backup.config import AppConfig
 from db_backup.state import StateService
-from db_backup.web import filesize
+from db_backup.web import TEMPLATES_DIR, filesize, icon
 from tests import test_api
 from tests.test_state import result
 
@@ -108,7 +109,7 @@ async def test_tenant_controlled_names_are_html_escaped(tmp_path: Path) -> None:
 async def test_logo_favicon_and_brand(client: httpx.AsyncClient) -> None:
     html = (await client.get("/")).text
     assert '<link rel="icon" type="image/svg+xml" href="/static/logo.svg">' in html
-    assert re.search(r'<a class="navbar-brand"[^>]*>\s*<img src="/static/logo.svg"', html)
+    assert re.search(r'<a class="navbar-brand[^"]*"[^>]*>\s*<img src="/static/logo.svg"', html)
     logo = await client.get("/static/logo.svg")
     assert logo.status_code == 200
     assert logo.headers["content-type"].startswith("image/svg+xml")
@@ -175,3 +176,45 @@ async def test_theme_switcher_defaults_to_system(client: httpx.AsyncClient) -> N
     assert '|| "system"' in head
     for choice in ("system", "light", "dark"):
         assert f'data-theme-choice="{choice}"' in html
+
+
+def test_icon_inlines_vendored_svg() -> None:
+    svg = str(icon("sun"))
+    assert svg.startswith("<svg") and 'class="icon icon-tabler' in svg
+    assert 'aria-hidden="true"' in svg
+    assert "icon-lg" in str(icon("sun", "icon-lg"))
+    with pytest.raises(KeyError):
+        icon("no-such-icon")
+
+
+def test_every_icon_used_in_templates_is_vendored() -> None:
+    names = set()
+    for tpl in TEMPLATES_DIR.glob("*.html"):
+        names |= set(re.findall(r'icon\("([a-z0-9-]+)"', tpl.read_text()))
+    assert names, "templates use icons"
+    for name in names:
+        icon(name)  # raises if the SVG was not vendored
+
+
+async def test_navbar_menu(client: httpx.AsyncClient) -> None:
+    html = (await client.get("/")).text
+    nav = html.split("</header>")[0]
+    # main menu with icons, the current page marked active
+    assert re.search(r'<li class="nav-item active">\s*<a class="nav-link" href="/"', nav)
+    for href, label in [("/", "Overview"), ("/docs", "API"), ("/metrics", "Metrics")]:
+        assert f'href="{href}"' in nav and label in nav
+    assert nav.count('class="nav-link-icon') >= 3
+    # theme and language are dropdowns with icons
+    assert nav.count('data-bs-toggle="dropdown"') == 2
+    for choice, icon_name in [("system", "device-desktop"), ("light", "sun"), ("dark", "moon")]:
+        assert f'data-theme-choice="{choice}"' in nav
+        assert f"icon-tabler-{icon_name}" in nav
+    assert "icon-tabler-language" in nav
+    de = (await client.get("/?lang=de")).text.split("</header>")[0]
+    assert "Übersicht" in de and "Metriken" in de and "Darstellung" in de
+
+
+async def test_status_cards_have_icons(client: httpx.AsyncClient) -> None:
+    html = (await client.get("/")).text
+    for name in ["circle-check", "clock-exclamation", "alert-triangle", "help-circle"]:
+        assert f"icon-tabler-{name}" in html

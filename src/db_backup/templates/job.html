@@ -4,20 +4,20 @@
 {% block content %}
 <div class="card mb-3">
   <div class="card-header">
-    <h3 class="card-title">{{ job.name }}</h3>
-    {% if job.running %}<div class="card-actions"><span class="badge bg-blue text-blue-fg">{{ t("job.running") }}</span></div>{% endif %}
+    <h3 class="card-title"><a href="/" class="me-2 text-secondary" title="{{ t('nav.overview') }}">{{ icon("arrow-left") }}</a>{{ icon("database", "me-1") }}{{ job.name }}</h3>
+    {% if job.running %}<div class="card-actions"><span class="badge bg-blue text-blue-fg">{{ icon("player-play") }}{{ t("job.running") }}</span></div>{% endif %}
   </div>
   <div class="card-body">
     <dl class="row mb-0">
-      <dt class="col-sm-3">{{ t("job.schedule") }}</dt><dd class="col-sm-9"><code>{{ job.schedule }}</code></dd>
-      <dt class="col-sm-3">{{ t("job.next_run") }}</dt>
+      <dt class="col-sm-3">{{ icon("calendar-time", "me-1") }}{{ t("job.schedule") }}</dt><dd class="col-sm-9"><code>{{ job.schedule }}</code></dd>
+      <dt class="col-sm-3">{{ icon("clock", "me-1") }}{{ t("job.next_run") }}</dt>
       <dd class="col-sm-9">{% if job.next_run %}<span title="{{ local(job.next_run) }}">{{ rel(job.next_run, now) }}</span>{% else %}–{% endif %}</dd>
-      <dt class="col-sm-3">{{ t("job.server") }}</dt><dd class="col-sm-9">{{ job.server }} ({{ job.server_type }})</dd>
-      <dt class="col-sm-3">{{ t("job.databases") }}</dt>
+      <dt class="col-sm-3">{{ icon("server", "me-1") }}{{ t("job.server") }}</dt><dd class="col-sm-9">{{ job.server }} ({{ job.server_type }})</dd>
+      <dt class="col-sm-3">{{ icon("database", "me-1") }}{{ t("job.databases") }}</dt>
       <dd class="col-sm-9">{% if job.databases == "*" %}{{ t("job.all") }}{% else %}{{ job.databases | join(", ") }}{% endif %}</dd>
-      <dt class="col-sm-3">{{ t("job.targets") }}</dt><dd class="col-sm-9">{{ job.targets | join(", ") }}</dd>
-      <dt class="col-sm-3">{{ t("job.retention") }}</dt><dd class="col-sm-9">{{ t("job.keep_last", n=job.retention.keep_last) }}</dd>
-      <dt class="col-sm-3">{{ t("job.compression") }}</dt><dd class="col-sm-9">{{ job.compression }}</dd>
+      <dt class="col-sm-3">{{ icon("cloud-upload", "me-1") }}{{ t("job.targets") }}</dt><dd class="col-sm-9">{{ job.targets | join(", ") }}</dd>
+      <dt class="col-sm-3">{{ icon("archive", "me-1") }}{{ t("job.retention") }}</dt><dd class="col-sm-9">{{ t("job.keep_last", n=job.retention.keep_last) }}</dd>
+      <dt class="col-sm-3">{{ icon("file-zip", "me-1") }}{{ t("job.compression") }}</dt><dd class="col-sm-9">{{ job.compression }}</dd>
     </dl>
   </div>
 </div>
@@ -26,7 +26,7 @@
   {{ entries_table(t, rel, job.entries, now, local, with_job=False) }}
 </div>
 <div class="card">
-  <div class="card-header"><h3 class="card-title">{{ t("job.history") }}</h3></div>
+  <div class="card-header"><h3 class="card-title">{{ icon("history", "me-1") }}{{ t("job.history") }}</h3></div>
   <div class="table-responsive">
     <table class="table table-vcenter card-table">
       <thead><tr>
