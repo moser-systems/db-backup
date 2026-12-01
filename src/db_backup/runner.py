@@ -318,9 +318,12 @@ async def run_job(
     """
     deadline = asyncio.get_running_loop().time() + job.timeout.total_seconds()
     log = {"job": job.name}
+    available: list[str] = []
     try:
-        async with asyncio.timeout_at(deadline):
-            available = await dumper.list_databases()
+        if job.databases == "*":
+            # Explicit lists need no discovery (the role may not reach the listing DB).
+            async with asyncio.timeout_at(deadline):
+                available = await dumper.list_databases()
     except DumpError as e:
         logger.error("discovery failed (%s): %s", e.category, e.detail.strip(), extra=log)
         await recorder.record_job_failure(job.name, e.category, clock())

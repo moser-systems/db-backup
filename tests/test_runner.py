@@ -255,3 +255,16 @@ async def test_backup_database_rejects_option_like_name(tmp_path):
     )
     assert [(t.ok, t.error) for t in result.targets] == [(False, ErrorCategory.DUMP_FAILED)]
     assert dumper.dumped == [] and files(tmp_path) == set()
+
+
+async def test_explicit_list_skips_discovery(tmp_path):
+    # A role limited by pg_hba to its own DBs cannot list on `postgres`.
+    err = DumpError(ErrorCategory.AUTH_FAILED, "no pg_hba.conf entry for database postgres")
+    dumper = FakeDumper("print('x')", list_error=err)
+    recorder = RecordingRecorder()
+    job = make_job(databases=("shop", "crm"))
+    await run_job(job, dumper, {"a": LocalStorage("a", tmp_path)}, recorder, clock=fixed_clock())
+    assert recorder.failures == []
+    assert dumper.dumped == ["shop", "crm"]
+    assert [r.database for r in recorder.results] == ["shop", "crm"]
+    assert all(t.ok for r in recorder.results for t in r.targets)
