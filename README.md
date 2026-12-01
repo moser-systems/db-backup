@@ -173,7 +173,7 @@ docker build -f deploy/Dockerfile -t db-backup .
 docker run -v ./config.yaml:/etc/db-backup/config.yaml:ro --env-file .env -p 8080:8080 db-backup
 ```
 
-The image runs as non-root (uid 10001), exposes 8080, has a `/healthz` health check, and declares
+The image runs as non-root (uid 10001), exposes 8080, has a `/healthz` health check (it probes port 8080; adjust it if `server.listen` changes), and declares
 `/var/cache/db-backup` as a volume (the cache; losing it is harmless). The Dockerfile and compose
 file in this repository have not been built or run by CI yet.
 
@@ -192,13 +192,17 @@ Scrape `/metrics` (job name `db-backup` so that `DbBackupDown` matches) and load
 
 List the objects in your target, download the one you need, then:
 
-MariaDB (`sql.zst`; use `gzip -dc` for `sql.gz`, `cat` for `sql`):
+MariaDB (`sql.zst`; use `gzip -dc` for `sql.gz`, `cat` for `sql`). Dumps are made with
+`mariadb-dump --databases`, so they contain `CREATE DATABASE IF NOT EXISTS` and `USE` and need no
+database argument:
 
 ```sh
-zstd -dc mydb-20261201T020000Z.sql.zst | mariadb mydb
+zstd -dc mydb-20261201T020000Z.sql.zst | mariadb
 ```
 
-The database must exist (`CREATE DATABASE mydb;`) unless the dump was taken with it included.
+This recreates and fills the database under its original name. To restore under a different name,
+rewrite the `CREATE DATABASE` / `USE` lines first (e.g. `sed` them to the new name) or restore into
+a scratch server.
 
 PostgreSQL (`dump`, custom format):
 
