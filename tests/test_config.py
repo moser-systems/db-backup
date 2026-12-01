@@ -1,0 +1,89 @@
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+
+from db_backup.config import ConfigError, Settings, load_config, parse_duration
+from tests.conftest import (
+    MINIMAL_YAML,
+    TWO_SERVERS_YAML,
+    bad_cron,
+    bad_job_name,
+    duplicate_job,
+    keep_last_zero,
+    unknown_server,
+    unknown_target,
+    write,
+    write_mutated,
+)
+
+
+def test_interpolates_env_and_applies_defaults(tmp_path: Path) -> None:
+    cfg = load_config(write(tmp_path, MINIMAL_YAML), env={"PW": "s3cr$t:#'x"})
+    job = cfg.resolved_jobs()[0]
+    assert job.server.password.get_secret_value() == "s3cr$t:#'x"
+    assert job.schedule == "0 2 * * *" and job.compression == "zstd"
+    assert job.timeout == timedelta(hours=2) and job.retention.keep_last == 7
+    assert job.server_name == "db1" and job.databases == "*" and job.targets == ("local1",)
+    assert cfg.server.port == 8080 and cfg.server.reconcile_interval == timedelta(hours=24)
+
+
+def test_env_value_with_yaml_syntax_not_reparsed(tmp_path: Path) -> None:
+    cfg = load_config(write(tmp_path, MINIMAL_YAML), env={"PW": "{a: b}\n- x"})
+    assert cfg.servers["db1"].password.get_secret_value() == "{a: b}\n- x"
+
+
+def test_missing_env_vars_listed_together(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match=r"A_PW.*B_PW"):
+        load_config(write(tmp_path, TWO_SERVERS_YAML), env={})
+
+
+@pytest.mark.parametrize(
+    ("mutation", "msg"),
+    [
+        (unknown_server, "unknown server"),
+        (unknown_target, "unknown target"),
+        (bad_cron, "invalid schedule"),
+        (duplicate_job, "duplicate job"),
+        (bad_job_name("Prod/All"), "invalid job name"),
+        (keep_last_zero, "keep_last"),
+    ],
+)
+def test_validation_errors(tmp_path: Path, mutation, msg: str) -> None:  # type: ignore[no-untyped-def]
+    path = write_mutated(tmp_path, mutation)
+    with pytest.raises(ConfigError, match=msg):
+        load_config(path, env={"PW": "x"})
+
+
+def test_job_overrides_and_invalid_timezone(tmp_path: Path) -> None:
+    text = MINIMAL_YAML.replace(
+        'databases: "*"', 'databases: [a]\n    timeout: 30m\n    compression: gzip'
+    )
+    job = load_config(write(tmp_path, text), env={"PW": "x"}).resolved_jobs()[0]
+    assert job.timeout == timedelta(minutes=30) and job.compression == "gzip"
+    assert job.databases == ("a",)
+    with pytest.raises(ConfigError, match="timezone"):
+        text = "server:\n  timezone: Mars/Base\n" + MINIMAL_YAML
+        load_config(write(tmp_path, text), env={"PW": "x"})
+
+
+def test_unknown_key_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError):
+        load_config(write(tmp_path, MINIMAL_YAML + "bogus: 1\n"), env={"PW": "x"})
+
+
+def test_parse_duration() -> None:
+    assert parse_duration("90s") == timedelta(seconds=90)
+    assert parse_duration("30m") == timedelta(minutes=30)
+    assert parse_duration("24h") == timedelta(hours=24)
+    assert parse_duration("1d") == timedelta(days=1)
+    assert parse_duration(60) == timedelta(seconds=60)
+    with pytest.raises(ValueError):
+        parse_duration("2 hours")
+
+
+def test_settings_default_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DB_BACKUP_CONFIG", raising=False)
+    assert Settings(_env_file=None).config == Path("/etc/db-backup/config.yaml")
+    monkeypatch.setenv("DB_BACKUP_CONFIG", "/x/c.yaml")
+    assert Settings(_env_file=None).config == Path("/x/c.yaml")
