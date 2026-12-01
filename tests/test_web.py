@@ -2,13 +2,17 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
 from fastapi import FastAPI
 
+from db_backup.app import create_app
+from db_backup.config import AppConfig
 from db_backup.state import StateService
 from db_backup.web import filesize, relative
 from tests import test_api
+from tests.test_state import result
 
 # Reuse the API test fixtures (seeded app + client).
 cfg = test_api.cfg
@@ -83,3 +87,25 @@ def test_relative_and_filesize() -> None:
     assert relative(None, now) == "nie"
     assert filesize(1_288_490_189) == "1.2 GiB"
     assert filesize(512) == "512 B"
+
+
+async def test_tenant_controlled_names_are_html_escaped(tmp_path: Path) -> None:
+    evil = "<script>alert(1)</script>"
+    cfg = AppConfig.model_validate(
+        {
+            "server": {"cache_path": str(tmp_path / "state.sqlite")},
+            "targets": {"nas": {"type": "local", "path": str(tmp_path / "nas")}},
+            "servers": {"db1": {"type": "mariadb", "host": "h", "user": "u", "password": "p"}},
+            "jobs": [{"name": "w", "server": "db1", "databases": "*", "targets": ["nas"]}],
+        }
+    )
+    app = create_app(cfg, start_background=False)
+    async with app.router.lifespan_context(app):
+        await app.state.state.record(result("w", evil, "nas"))
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as c:
+            for url in ("/", "/jobs/w"):
+                html = (await c.get(url)).text
+                assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html, url
+                assert evil not in html, url

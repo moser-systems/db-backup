@@ -210,7 +210,8 @@ async def test_job_runner_setup_failure_is_recorded(tmp_path: Path, case: str) -
         assert [(e["status"], e["error"]) for e in body["entries"]] == [("failed", "dump_failed")]
         text = (await client.get("/metrics")).text
         assert 'dbbackup_runs_total{job="j",status="failed"} 1.0' in text
-        assert "db-secret-host" not in body and "db-secret-host" not in text
+        status_text = (await client.get("/api/v1/status")).text
+        assert "db-secret-host" not in status_text and "db-secret-host" not in text
 
 
 async def test_storage_build_failure_closes_built_ones(
