@@ -131,3 +131,15 @@ class RecordingRecorder:
 
     async def record_job_failure(self, job: str, error: ErrorCategory, at: datetime) -> None:
         self.failures.append((job, error, at))
+
+
+class FailingListStorage(FailingStorage):
+    """Storage whose ``list()`` fails (e.g. target unreachable during reconcile)."""
+
+    def __init__(self, name: str = "bad") -> None:
+        super().__init__(name)
+        self.list_calls = 0
+
+    async def list(self) -> list[StoredObject]:
+        self.list_calls += 1
+        raise StorageError("list failed: host secret.example /secret/path")
