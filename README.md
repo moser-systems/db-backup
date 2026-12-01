@@ -23,7 +23,8 @@ The compose file starts MariaDB, PostgreSQL, MinIO, an FTP server and db-backup 
 every minute (`deploy/config.compose.yaml`). Open <http://localhost:8080>.
 
 Without Docker: `uv sync && DB_BACKUP_CONFIG=config.yaml uv run db-backup` (requires
-`mariadb-dump` and `pg_dump` on `PATH`).
+`mariadb-dump` and `pg_dump` for dumps, and `mariadb` and `psql` for database discovery, on
+`PATH`).
 
 ## Configuration
 
@@ -32,7 +33,7 @@ file in the working directory is also read. A realistic example is `deploy/confi
 
 Unknown keys are rejected. `${VAR}` placeholders in any string value are replaced by environment
 variables after the YAML is parsed, so values may safely contain `$`, `:`, `#` or quotes. A
-missing variable is a startup error. Durations use `90s`, `30m`, `2h`, `1d` (or integer seconds).
+missing variable is a startup error. Durations use `90s`, `30m`, `2h`, `1d` (or integer seconds) and must be greater than zero.
 
 ### `server`
 
@@ -42,7 +43,7 @@ missing variable is a startup error. Durations use `90s`, `30m`, `2h`, `1d` (or 
 | `max_concurrent_jobs` | `2` | Jobs running in parallel (>= 1) |
 | `cache_path` | `/var/cache/db-backup/state.sqlite` | SQLite status cache; may be on tmpfs |
 | `reconcile_interval` | `24h` | How often the targets are rescanned |
-| `history_keep` | `50` | Run history entries kept per job |
+| `history_keep` | `50` | Run history entries kept per job x database x target |
 | `timezone` | `UTC` | IANA zone used to evaluate cron schedules |
 
 ### `defaults`
@@ -51,7 +52,7 @@ missing variable is a startup error. Durations use `90s`, `30m`, `2h`, `1d` (or 
 |---|---|---|
 | `schedule` | `0 2 * * *` | Cron expression |
 | `compression` | `zstd` | `zstd`, `gzip` or `none` (PostgreSQL dumps use `pg_dump` custom format) |
-| `timeout` | `2h` | Maximum time per database dump |
+| `timeout` | `2h` | One deadline per job run, covering discovery and all of its databases (dumped sequentially); the database being dumped when it expires is recorded as `timeout` and the remaining ones are skipped until the next run. Retention runs after the deadline-bound part |
 | `retention.keep_last` | `7` | Backups kept per job x database x target (>= 1) |
 
 ### `targets` (map name -> target, discriminated by `type`)
@@ -87,7 +88,7 @@ missing variable is a startup error. Durations use `90s`, `30m`, `2h`, `1d` (or 
 |---|---|---|
 | `name` | required | Matches `^[a-z0-9][a-z0-9_.-]*$`, unique |
 | `server` | required | Name from `servers` |
-| `databases` | required | `"*"` (discover all) or a list of names |
+| `databases` | required | `"*"` (discover all) or a non-empty list of names (no discovery query is run for a list) |
 | `exclude` | `[]` | Names to skip (useful with `"*"`) |
 | `targets` | required | Non-empty list of names from `targets` |
 | `schedule` | `defaults.schedule` | Cron expression |
@@ -99,6 +100,10 @@ System databases are always excluded: `information_schema`, `performance_schema`
 `template0`, `template1`. Database names that start with `-` or contain `/`, NUL or a
 newline (and `.`/`..`) are never passed to the dump tools; they are reported as `dump_failed`. A scheduled run is skipped if the previous run of the same job is still
 going; missed runs are not caught up.
+
+With `databases: "*"`, a database that is dropped from the server keeps its status entry (fed by
+the backups still in the target) and therefore keeps alerting as `overdue` once its last backup is
+too old. Add it to `exclude` or delete its backups from the targets to make the alert go away.
 
 ### Secrets and environment
 

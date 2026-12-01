@@ -78,7 +78,8 @@ services:
     volumes:
       - ./config.compose.yaml:/etc/db-backup/config.yaml:ro
       - local-backups:/var/backups/db-backup
-    # Status cache on tmpfs: survives a restart, gone after --force-recreate (tests the rebuild).
+    # Status cache on tmpfs: cleared whenever the container stops (restart, down/up,
+    # --force-recreate), so every start rebuilds the status from the targets (exercises the rebuild).
     tmpfs:
       - /var/cache/db-backup
 
