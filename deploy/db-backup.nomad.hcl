@@ -43,7 +43,7 @@ job "db-backup" {
       driver = "docker"
 
       config {
-        image = "ghcr.io/example/db-backup:latest" # replace with your registry/image
+        image = "ghcr.io/moser-systems/db-backup:latest" # pin a version tag (e.g. :1.2) in production
         ports = ["http"]
         volumes = [
           "local/config.yaml:/etc/db-backup/config.yaml:ro",
