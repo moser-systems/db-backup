@@ -3,6 +3,8 @@
 ``cfg_factory(path)`` returns an ``FtpTarget`` whose root is ``path`` on the server.
 """
 
+from pathlib import PurePosixPath
+
 import aioftp
 import pytest
 from pydantic import SecretStr
@@ -19,18 +21,26 @@ def make_storage(cfg_factory, path: str = "/") -> FtpStorage:
     return FtpStorage("ftp", cfg_factory(path))
 
 
-async def raw_names(cfg: FtpTarget, root: str) -> list[str]:
-    """Every file on the server below ``root`` (incl. ``.partial``), bypassing FtpStorage."""
+async def raw_names(cfg: FtpTarget) -> list[str]:
+    """Every file below the target's root (incl. ``.partial``), bypassing FtpStorage.
+
+    Uses ``cfg.path`` (not a literal path: the Docker server's roots live below the user's
+    home) and no exists() (unreliable without MLST); a missing root lists as empty.
+    """
+    root = PurePosixPath(cfg.path)
     async with aioftp.Client.context(
         cfg.host, cfg.port, cfg.user, cfg.password.get_secret_value()
     ) as c:
-        if not await c.exists(root):
+        try:
+            names = [
+                p.relative_to(root).as_posix()
+                async for p, info in c.list(root, recursive=True)
+                if info["type"] == "file"
+            ]
+        except aioftp.StatusCodeError as e:
+            if "550" not in {str(code) for code in e.received_codes}:
+                raise
             return []
-        names = [
-            p.relative_to(root).as_posix()
-            async for p, info in c.list(root, recursive=True)
-            if info["type"] == "file"
-        ]
         return sorted(names)
 
 
@@ -89,7 +99,7 @@ async def case_delete_missing_is_ok_and_prunes_parents(cfg_factory) -> None:
     await w.write(b"1")
     await w.commit()
     await s.delete(KEY)
-    assert await raw_names(cfg, "/prune") == []
+    assert await raw_names(cfg) == []
 
 
 async def case_abort_removes_partial(cfg_factory) -> None:
@@ -97,9 +107,9 @@ async def case_abort_removes_partial(cfg_factory) -> None:
     s = FtpStorage("ftp", cfg)
     w = await s.open_writer(KEY)
     await w.write(b"y" * 1000)
-    assert await raw_names(cfg, "/abort") == [KEY + ".partial"]
+    assert await raw_names(cfg) == [KEY + ".partial"]
     await w.abort()
-    assert await raw_names(cfg, "/abort") == []
+    assert await raw_names(cfg) == []
     await w.abort()  # idempotent
     with pytest.raises(StorageError):
         await w.write(b"more")
@@ -135,7 +145,7 @@ async def case_failed_write_aborts_and_refuses_reuse(cfg_factory) -> None:
         await w.write(b"c")
     with pytest.raises(StorageError):
         await w.commit()
-    assert await raw_names(cfg, "/failwrite") == []
+    assert await raw_names(cfg) == []
 
 
 async def case_failed_commit_aborts(cfg_factory) -> None:
@@ -152,7 +162,7 @@ async def case_failed_commit_aborts(cfg_factory) -> None:
         await w.commit()
     with pytest.raises(StorageError):
         await w.commit()
-    assert await raw_names(cfg, "/failcommit") == []
+    assert await raw_names(cfg) == []
 
 
 async def case_escaping_keys_rejected(cfg_factory) -> None:
