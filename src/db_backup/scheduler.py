@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import functools
 import logging
 from collections.abc import Awaitable, Callable
@@ -15,6 +14,7 @@ from db_backup.schedule import next_run
 logger = logging.getLogger(__name__)
 
 _MAX_ADVANCE = 10
+_ERROR_BACKOFF = 60.0
 
 
 class Scheduler:
@@ -60,9 +60,10 @@ class Scheduler:
         tasks = [*self._loops, *self._job_tasks.values()]
         for t in tasks:
             t.cancel()
-        for t in tasks:
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await t
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        for res in results:
+            if isinstance(res, Exception):
+                logger.error("scheduler task failed during stop", exc_info=res)
         self._loops = []
         self._job_tasks.clear()
         self._next.clear()
@@ -71,6 +72,10 @@ class Scheduler:
         return dict(self._next)
 
     def running(self) -> frozenset[str]:
+        """Jobs with a spawned run task, including ones queued behind the semaphore.
+
+        A second trigger of such a job is skipped.
+        """
         return frozenset(self._job_tasks)
 
     def is_alive(self) -> bool:
@@ -91,18 +96,22 @@ class Scheduler:
     async def _loop(self, job: Job) -> None:
         last: datetime | None = None
         while True:
-            now = self._clock().astimezone(UTC)
-            nxt = self._compute_next(job, now, last)
-            self._next[job.name] = nxt.astimezone(self._tz)
-            await self._sleep((nxt - now).total_seconds())
-            last = nxt
-            if job.name in self._job_tasks:
-                logger.warning("job %s still running; skipping scheduled run", job.name)
-                self._on_skip(job.name)
-                continue
-            task = asyncio.create_task(self._run_job(job), name=f"job:{job.name}")
-            self._job_tasks[job.name] = task
-            task.add_done_callback(functools.partial(self._finished, job.name))
+            try:
+                now = self._clock().astimezone(UTC)
+                nxt = self._compute_next(job, now, last)
+                self._next[job.name] = nxt.astimezone(self._tz)
+                await self._sleep((nxt - now).total_seconds())
+                last = nxt
+                if job.name in self._job_tasks:
+                    logger.warning("job %s still running; skipping scheduled run", job.name)
+                    self._on_skip(job.name)
+                    continue
+                task = asyncio.create_task(self._run_job(job), name=f"job:{job.name}")
+                self._job_tasks[job.name] = task
+                task.add_done_callback(functools.partial(self._finished, job.name))
+            except Exception:
+                logger.exception("scheduler loop for job %s failed; retrying", job.name)
+                await self._sleep(_ERROR_BACKOFF)
 
     def _finished(self, name: str, task: asyncio.Task[None]) -> None:
         if self._job_tasks.get(name) is task:

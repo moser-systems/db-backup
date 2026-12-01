@@ -267,3 +267,101 @@ async def test_dst_spring_forward_no_spin() -> None:
     assert all(x > 0 for x in ft.sleeps)
     assert len(ft.sleeps) < 20
     assert 1 <= len(runs) <= 2
+
+
+async def test_on_skip_raising_keeps_loop_alive(caplog: Any) -> None:
+    ft = FakeTime(datetime(2026, 12, 1, 0, 0, 30, tzinfo=UTC))
+    gate = asyncio.Event()
+    started = 0
+
+    async def run(job: Job) -> None:
+        nonlocal started
+        started += 1
+        await gate.wait()
+
+    def bad_skip(name: str) -> None:
+        raise RuntimeError("skipfail")
+
+    s = Scheduler(
+        [mkjob("j")],
+        run,
+        tz=ZoneInfo("UTC"),
+        max_concurrent=1,
+        on_skip=bad_skip,
+        clock=ft.clock,
+        sleep=ft.sleep,
+    )
+    with caplog.at_level("ERROR"):
+        s.start()
+        await settle(30)
+        assert s.is_alive()
+        gate.set()
+        await settle(30)
+        await s.stop()
+    assert started >= 2
+    assert "skipfail" in caplog.text
+
+
+async def test_clock_raising_once_backs_off(caplog: Any) -> None:
+    ft = FakeTime(datetime(2026, 12, 1, 0, 0, 30, tzinfo=UTC))
+    calls = 0
+    runs = 0
+
+    def flaky_clock() -> datetime:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("clockfail")
+        return ft.now
+
+    async def run(job: Job) -> None:
+        nonlocal runs
+        runs += 1
+
+    s = Scheduler(
+        [mkjob("j")],
+        run,
+        tz=ZoneInfo("UTC"),
+        max_concurrent=1,
+        on_skip=lambda n: None,
+        clock=flaky_clock,
+        sleep=ft.sleep,
+    )
+    with caplog.at_level("ERROR"):
+        s.start()
+        await settle(30)
+        assert s.is_alive()
+        await s.stop()
+    assert ft.sleeps[0] == 60.0
+    assert runs >= 1
+    assert "clockfail" in caplog.text
+
+
+async def test_early_wake_runs_once_per_fire() -> None:
+    ft = FakeTime(datetime(2026, 12, 1, 0, 0, 30, tzinfo=UTC))
+    fires: list[datetime] = []
+    n = 0
+
+    async def early_sleep(seconds: float) -> None:
+        nonlocal n
+        n += 1
+        await ft.sleep(seconds - (0.001 + (n % 100) * 0.001))
+
+    async def run(job: Job) -> None:
+        fires.append(ft.now)
+
+    s = Scheduler(
+        [mkjob("j")],
+        run,
+        tz=ZoneInfo("UTC"),
+        max_concurrent=1,
+        on_skip=lambda n: None,
+        clock=ft.clock,
+        sleep=early_sleep,
+    )
+    s.start()
+    await settle(40)
+    await s.stop()
+    minutes = [f.replace(second=0, microsecond=0) for f in fires]
+    assert len(minutes) >= 3
+    assert len(set(minutes)) == len(minutes)
