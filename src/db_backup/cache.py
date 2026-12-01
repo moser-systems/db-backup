@@ -1,0 +1,300 @@
+"""Disposable SQLite status cache. Storage is the source of truth."""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+import aiosqlite
+
+from db_backup.runner import DatabaseResult
+
+SCHEMA_VERSION = 1
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS state (
+    job TEXT NOT NULL,
+    database TEXT NOT NULL,
+    target TEXT NOT NULL,
+    last_success_at TEXT,
+    last_attempt_at TEXT,
+    last_ok INTEGER,
+    last_size INTEGER,
+    last_error TEXT,
+    PRIMARY KEY (job, database, target)
+);
+CREATE TABLE IF NOT EXISTS runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job TEXT NOT NULL,
+    database TEXT NOT NULL,
+    target TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL,
+    ok INTEGER NOT NULL,
+    size INTEGER,
+    error TEXT
+);
+CREATE INDEX IF NOT EXISTS runs_by_key ON runs (job, database, target, id);
+CREATE TABLE IF NOT EXISTS job_failures (
+    job TEXT PRIMARY KEY,
+    at TEXT NOT NULL,
+    error TEXT NOT NULL
+);
+"""
+
+
+@dataclass
+class StateRow:
+    job: str
+    database: str
+    target: str
+    last_success_at: datetime | None
+    last_attempt_at: datetime | None
+    last_ok: bool | None
+    last_size: int | None
+    last_error: str | None
+
+
+@dataclass
+class RunRow:
+    job: str
+    database: str
+    target: str
+    started_at: datetime
+    finished_at: datetime
+    ok: bool
+    size: int | None
+    error: str | None
+
+
+@dataclass(frozen=True)
+class LatestBackup:
+    job: str
+    database: str
+    target: str
+    timestamp: datetime
+    size: int
+
+
+def _enc(value: datetime) -> str:
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).isoformat()
+
+
+def _dec(value: str | None) -> datetime | None:
+    if value is None:
+        return None
+    return datetime.fromisoformat(value).astimezone(UTC)
+
+
+def _dec_req(value: str) -> datetime:
+    return datetime.fromisoformat(value).astimezone(UTC)
+
+
+def _delete_files(path: Path) -> None:
+    for suffix in ("", "-wal", "-shm"):
+        Path(str(path) + suffix).unlink(missing_ok=True)
+
+
+class Cache:
+    def __init__(self, db: aiosqlite.Connection, history_keep: int) -> None:
+        self._db = db
+        self._history_keep = history_keep
+
+    @classmethod
+    async def open(cls, path: Path, history_keep: int) -> tuple[Cache, bool]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fresh = not path.exists()
+        if not fresh:
+            fresh = not await cls._is_usable(path)
+            if fresh:
+                _delete_files(path)
+        db = await aiosqlite.connect(path)
+        await db.execute("PRAGMA journal_mode=WAL")
+        await db.executescript(_SCHEMA)
+        await db.execute(
+            "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?)",
+            (str(SCHEMA_VERSION),),
+        )
+        await db.commit()
+        return cls(db, history_keep), fresh
+
+    @staticmethod
+    async def _is_usable(path: Path) -> bool:
+        """True if the file is a healthy cache of the current schema version."""
+        db = await aiosqlite.connect(path)
+        try:
+            try:
+                async with db.execute("PRAGMA quick_check") as cur:
+                    row = await cur.fetchone()
+                if row is None or row[0] != "ok":
+                    return False
+                async with db.execute("SELECT value FROM meta WHERE key = 'schema_version'") as cur:
+                    row = await cur.fetchone()
+            except sqlite3.DatabaseError:
+                # includes "no such table: meta" (OperationalError)
+                return False
+            return row is not None and row[0] == str(SCHEMA_VERSION)
+        finally:
+            await db.close()
+
+    async def close(self) -> None:
+        await self._db.close()
+
+    async def record_result(self, result: DatabaseResult) -> None:
+        started = _enc(result.started_at)
+        finished = _enc(result.finished_at)
+        for t in result.targets:
+            err = str(t.error) if t.error is not None else None
+            await self._db.execute(
+                "INSERT INTO runs (job, database, target, started_at, finished_at, ok, size, error)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (result.job, result.database, t.target, started, finished, int(t.ok), t.size, err),
+            )
+            if t.ok:
+                await self._db.execute(
+                    "INSERT INTO state (job, database, target, last_success_at, last_attempt_at,"
+                    " last_ok, last_size, last_error) VALUES (?, ?, ?, ?, ?, 1, ?, NULL)"
+                    " ON CONFLICT (job, database, target) DO UPDATE SET"
+                    " last_success_at = excluded.last_success_at,"
+                    " last_attempt_at = excluded.last_attempt_at, last_ok = 1,"
+                    " last_size = excluded.last_size, last_error = NULL",
+                    (result.job, result.database, t.target, started, started, t.size),
+                )
+            else:
+                await self._db.execute(
+                    "INSERT INTO state (job, database, target, last_attempt_at, last_ok,"
+                    " last_error)"
+                    " VALUES (?, ?, ?, ?, 0, ?)"
+                    " ON CONFLICT (job, database, target) DO UPDATE SET"
+                    " last_attempt_at = excluded.last_attempt_at, last_ok = 0,"
+                    " last_error = excluded.last_error",
+                    (result.job, result.database, t.target, started, err),
+                )
+            await self._db.execute(
+                "DELETE FROM runs WHERE job = ? AND database = ? AND target = ? AND id NOT IN ("
+                " SELECT id FROM runs WHERE job = ? AND database = ? AND target = ?"
+                " ORDER BY id DESC LIMIT ?)",
+                (
+                    result.job,
+                    result.database,
+                    t.target,
+                    result.job,
+                    result.database,
+                    t.target,
+                    self._history_keep,
+                ),
+            )
+        await self._db.commit()
+
+    async def record_job_failure(self, job: str, error: str, at: datetime) -> None:
+        await self._db.execute(
+            "INSERT INTO job_failures (job, at, error) VALUES (?, ?, ?)"
+            " ON CONFLICT (job) DO UPDATE SET at = excluded.at, error = excluded.error",
+            (job, _enc(at), error),
+        )
+        await self._db.commit()
+
+    async def clear_job_failure(self, job: str) -> None:
+        await self._db.execute("DELETE FROM job_failures WHERE job = ?", (job,))
+        await self._db.commit()
+
+    async def job_failures(self) -> dict[str, tuple[datetime, str]]:
+        async with self._db.execute("SELECT job, at, error FROM job_failures") as cur:
+            rows = await cur.fetchall()
+        return {job: (_dec_req(at), error) for job, at, error in rows}
+
+    async def apply_reconcile(self, latest: list[LatestBackup], scanned_targets: set[str]) -> None:
+        newest = {(b.job, b.database, b.target): b for b in latest if b.target in scanned_targets}
+        try:
+            async with self._db.execute("SELECT job, database, target FROM state") as cur:
+                existing = {tuple(r) for r in await cur.fetchall()}
+            for key in existing:
+                if key[2] not in scanned_targets:
+                    continue
+                b = newest.get((key[0], key[1], key[2]))
+                await self._db.execute(
+                    "UPDATE state SET last_success_at = ?, last_size = ?"
+                    " WHERE job = ? AND database = ? AND target = ?",
+                    (_enc(b.timestamp) if b else None, b.size if b else None, *key),
+                )
+            for key, b in newest.items():
+                if key not in existing:
+                    await self._db.execute(
+                        "INSERT INTO state (job, database, target, last_success_at, last_size)"
+                        " VALUES (?, ?, ?, ?, ?)",
+                        (*key, _enc(b.timestamp), b.size),
+                    )
+            await self._db.commit()
+        except BaseException:
+            await self._db.rollback()
+            raise
+
+    async def states(self) -> list[StateRow]:
+        async with self._db.execute(
+            "SELECT job, database, target, last_success_at, last_attempt_at, last_ok,"
+            " last_size, last_error FROM state ORDER BY job, database, target"
+        ) as cur:
+            rows = await cur.fetchall()
+        return [
+            StateRow(
+                job=r[0],
+                database=r[1],
+                target=r[2],
+                last_success_at=_dec(r[3]),
+                last_attempt_at=_dec(r[4]),
+                last_ok=None if r[5] is None else bool(r[5]),
+                last_size=r[6],
+                last_error=r[7],
+            )
+            for r in rows
+        ]
+
+    async def history(self, job: str, limit: int) -> list[RunRow]:
+        async with self._db.execute(
+            "SELECT job, database, target, started_at, finished_at, ok, size, error"
+            " FROM runs WHERE job = ? ORDER BY id DESC LIMIT ?",
+            (job, limit),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [
+            RunRow(
+                job=r[0],
+                database=r[1],
+                target=r[2],
+                started_at=_dec_req(r[3]),
+                finished_at=_dec_req(r[4]),
+                ok=bool(r[5]),
+                size=r[6],
+                error=r[7],
+            )
+            for r in rows
+        ]
+
+    async def latest_durations(self) -> dict[tuple[str, str], float]:
+        async with self._db.execute(
+            "SELECT job, database, started_at, finished_at FROM runs r WHERE id = ("
+            " SELECT MAX(id) FROM runs WHERE job = r.job AND database = r.database)"
+        ) as cur:
+            rows = await cur.fetchall()
+        return {
+            (job, db): (_dec_req(fin) - _dec_req(start)).total_seconds()
+            for job, db, start, fin in rows
+        }
+
+    async def get_meta(self, key: str) -> str | None:
+        async with self._db.execute("SELECT value FROM meta WHERE key = ?", (key,)) as cur:
+            row = await cur.fetchone()
+        return None if row is None else str(row[0])
+
+    async def set_meta(self, key: str, value: str) -> None:
+        await self._db.execute(
+            "INSERT INTO meta (key, value) VALUES (?, ?)"
+            " ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+        await self._db.commit()
