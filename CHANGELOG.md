@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-01
+
 ### Added
 
 - Central backup service for MariaDB and PostgreSQL: one long-running process replaces one
@@ -36,14 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   container image published to `ghcr.io/moser-systems/db-backup`, Renovate for dependency updates.
 - Licensed under the Apache License 2.0.
 
-### Fixed
-
-- FTP targets work with servers without MLST support (e.g. vsftpd): directory creation, overwrite
-  and delete no longer rely on aioftp's `exists()`.
-
 ### Security
 
 - Database names from discovery are validated and passed to `pg_dump` as a quoted conninfo value,
   so a crafted database name cannot redirect the connection or inject client options.
 
-[Unreleased]: https://github.com/moser-systems/db-backup/commits/main
+[Unreleased]: https://github.com/moser-systems/db-backup/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/moser-systems/db-backup/releases/tag/v0.1.0
