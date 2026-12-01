@@ -124,3 +124,32 @@ def test_host_port_keys_rejected(tmp_path: Path) -> None:
     text = "server:\n  host: 0.0.0.0\n  port: 8080\n" + MINIMAL_YAML
     with pytest.raises(ConfigError, match="server.host"):
         load_config(write(tmp_path, text), env={"PW": "x"})
+
+
+@pytest.mark.parametrize("bad", ["0", "0s", "-5", "0h", "-1"])
+def test_zero_or_negative_job_timeout_rejected(tmp_path: Path, bad: str) -> None:
+    text = MINIMAL_YAML.replace('databases: "*"', f'databases: "*"\n    timeout: {bad}')
+    with pytest.raises(ConfigError, match="must be > 0"):
+        load_config(write(tmp_path, text), env={"PW": "x"})
+
+
+@pytest.mark.parametrize("bad", ["0s", "0", "-60"])
+def test_zero_reconcile_interval_and_default_timeout_rejected(tmp_path: Path, bad: str) -> None:
+    for text in (
+        f"server:\n  reconcile_interval: {bad}\n" + MINIMAL_YAML,
+        f"defaults:\n  timeout: {bad}\n" + MINIMAL_YAML,
+    ):
+        with pytest.raises(ConfigError, match="must be > 0"):
+            load_config(write(tmp_path, text), env={"PW": "x"})
+
+
+def test_parse_duration_rejects_non_positive() -> None:
+    for bad in (0, -1, "0s", timedelta(0), timedelta(seconds=-1)):
+        with pytest.raises(ValueError, match="must be > 0"):
+            parse_duration(bad)
+
+
+def test_empty_explicit_database_list_rejected(tmp_path: Path) -> None:
+    text = MINIMAL_YAML.replace('databases: "*"', "databases: []")
+    with pytest.raises(ConfigError, match="databases"):
+        load_config(write(tmp_path, text), env={"PW": "x"})

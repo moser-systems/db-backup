@@ -38,19 +38,23 @@ class ConfigError(Exception):
 
 
 def parse_duration(value: object) -> timedelta:
-    """Parse ``90s``/``30m``/``2h``/``1d``, int seconds or a timedelta."""
+    """Parse ``90s``/``30m``/``2h``/``1d``, int seconds or a timedelta; must be > 0."""
     if isinstance(value, timedelta):
-        return value
-    if isinstance(value, bool):
+        result = value
+    elif isinstance(value, bool):
         raise ValueError(f"invalid duration: {value!r}")
-    if isinstance(value, int):
-        return timedelta(seconds=value)
-    if not isinstance(value, str):
+    elif isinstance(value, int):
+        result = timedelta(seconds=value)
+    elif isinstance(value, str):
+        match = _DURATION_RE.match(value.strip())
+        if not match:
+            raise ValueError(f"invalid duration: {value!r} (use e.g. 90s, 30m, 2h, 1d)")
+        result = timedelta(**{_UNITS[match.group(2)]: int(match.group(1))})
+    else:
         raise ValueError(f"invalid duration: {value!r}")
-    match = _DURATION_RE.match(value.strip())
-    if not match:
-        raise ValueError(f"invalid duration: {value!r} (use e.g. 90s, 30m, 2h, 1d)")
-    return timedelta(**{_UNITS[match.group(2)]: int(match.group(1))})
+    if result <= timedelta(0):
+        raise ValueError(f"invalid duration: {value!r} (must be > 0)")
+    return result
 
 
 Duration = Annotated[timedelta, BeforeValidator(parse_duration)]
@@ -167,7 +171,7 @@ class DbServer(_Model):
 class JobConfig(_Model):
     name: str
     server: str
-    databases: Literal["*"] | list[str]
+    databases: Literal["*"] | Annotated[list[str], Field(min_length=1)]
     exclude: list[str] = Field(default_factory=list)
     schedule: str | None = None
     targets: list[str] = Field(min_length=1)
