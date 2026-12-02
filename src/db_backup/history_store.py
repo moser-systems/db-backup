@@ -324,7 +324,13 @@ async def import_history(
 
 
 class HistoryImporter:
-    """Single-flight import of store history into the cache."""
+    """Single-flight import of store history into the cache.
+
+    At most one import task exists. ``start()`` (the UI button) refuses while one runs;
+    ``run()`` (the fresh-start rebuild) joins the running one instead, so the caller
+    really waits for the import to finish. ``stop()`` cancels it on shutdown, before
+    the cache is closed.
+    """
 
     def __init__(
         self,
@@ -341,12 +347,12 @@ class HistoryImporter:
         self._state = state
         self._clock = clock
         self._task: asyncio.Task[ImportResult | None] | None = None
-        self.running = False
 
-    async def run(self) -> ImportResult | None:
-        if self.running:
-            return None
-        self.running = True
+    @property
+    def running(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    async def _import(self) -> ImportResult | None:
         try:
             result = await import_history(self._jobs, self._storages, self._cache)
             await self._cache.set_meta(LAST_HISTORY_IMPORT_KEY, self._clock().isoformat())
@@ -355,11 +361,29 @@ class HistoryImporter:
         except Exception:
             logger.exception("history import failed")
             return None
-        finally:
-            self.running = False
 
     def start(self) -> bool:
-        if self.running or (self._task is not None and not self._task.done()):
+        """Start an import in the background; ``False`` if one is already running."""
+        if self.running:
             return False
-        self._task = asyncio.create_task(self.run(), name="history-import")
+        self._task = asyncio.create_task(self._import(), name="history-import")
         return True
+
+    async def run(self) -> ImportResult | None:
+        """Import and wait for the result, joining an import that is already running."""
+        self.start()
+        assert self._task is not None
+        # Shielded: cancelling the waiting caller does not abort a shared import.
+        return await asyncio.shield(self._task)
+
+    async def stop(self) -> None:
+        task = self._task
+        if task is None or task.done():
+            return
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                raise

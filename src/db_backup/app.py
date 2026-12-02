@@ -132,6 +132,8 @@ def create_app(
                 on_skip=metrics.inc_skipped,
             )
             importer = HistoryImporter(jobs, active, cache, state)
+            # Runs before the storages and the cache are closed.
+            stack.push_async_callback(importer.stop)
             reconciler = Reconciler(
                 jobs, active, cache, state, srv.reconcile_interval, importer=importer
             )

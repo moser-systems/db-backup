@@ -5,6 +5,7 @@ import logging
 from collections.abc import AsyncIterator
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -260,3 +261,70 @@ async def test_reconciler_initial_runs_importer_while_rebuilding(
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+
+
+class ImportGateStorage:
+    """Delegates to ``inner``; blocks the history import's ``list("<job>/")`` until released."""
+
+    def __init__(self, inner: Storage) -> None:
+        self.inner = inner
+        self.name = inner.name
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def list(self, prefix: str = "") -> list[StoredObject]:
+        if prefix:
+            self.started.set()
+            await self.release.wait()
+        return await self.inner.list(prefix)
+
+    async def open_reader(self, key: str) -> Any:
+        return await self.inner.open_reader(key)
+
+
+async def test_reconciler_waits_for_running_manual_import(cache: Cache, tmp_path: Path) -> None:
+    from db_backup.history_store import HistoryImporter, HistoryRun, render_history
+
+    root = tmp_path / "nas"
+    (root / "j" / "shop").mkdir(parents=True)
+    run = HistoryRun(T1, T1 + timedelta(seconds=5), True, 10, None)
+    (root / "j" / "shop" / "history.json").write_bytes(
+        render_history("j", "shop", "nas", [run], 50)
+    )
+    jobs = [make_job(name="j", targets=("nas",))]
+    state = StateService(cache, jobs, TZ, clock=fixed_clock())
+    storage = ImportGateStorage(LocalStorage("nas", root))
+    storages: dict[str, Storage] = {"nas": storage}  # type: ignore[dict-item]
+    importer = HistoryImporter(jobs, storages, cache, state, clock=fixed_clock())
+    results: list[object] = []
+    called = asyncio.Event()
+    orig_run = importer.run
+
+    async def spy_run() -> Any:
+        called.set()
+        res = await orig_run()
+        results.append(res)
+        return res
+
+    assert importer.start() is True  # manual import from the button
+    await asyncio.wait_for(storage.started.wait(), 2)
+    importer.run = spy_run  # type: ignore[method-assign]  # only the reconciler's call
+
+    reconciler = Reconciler(
+        jobs, storages, cache, state, timedelta(hours=24), clock=fixed_clock(), importer=importer
+    )
+    task = asyncio.create_task(reconciler.run_forever(initial=True))
+    try:
+        await asyncio.wait_for(called.wait(), 2)
+        assert importer.start() is False  # still single-flight for the button
+        storage.release.set()
+        await wait_for(lambda: not state.rebuilding)
+        # The reconciler awaited the in-flight import instead of returning at once.
+        assert len(results) == 1 and results[0] is not None
+        assert results[0].imported == 1  # type: ignore[attr-defined]
+        assert state.last_history_import is not None
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await importer.stop()

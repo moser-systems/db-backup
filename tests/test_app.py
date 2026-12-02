@@ -457,30 +457,93 @@ async def test_fresh_start_imports_history(tmp_path: Path) -> None:
 async def test_rebuilding_metrics_have_no_zero_during_import(tmp_path: Path) -> None:
     started = datetime.now(UTC) - timedelta(hours=1)
     _seed_history(tmp_path, started)
-    app = create_app(config(tmp_path), start_background=True)
+    gate = ImportGate(LocalStorage("nas", tmp_path / "nas"))
+    storages: dict[str, Storage] = {"nas": gate}  # type: ignore[dict-item]
+    app = create_app(config(tmp_path), storages=storages, start_background=True)
     async with app.router.lifespan_context(app), client_for(app) as client:
-        async with asyncio.timeout(POLL_TIMEOUT):
-            while True:
-                metrics = (await client.get("/metrics", headers=METRICS_AUTH)).text
-                if "dbbackup_cache_rebuilding 1.0" not in metrics:
-                    break
-                zero = [
-                    ln
-                    for ln in metrics.splitlines()
-                    if ln.startswith("dbbackup_last_") and ln.endswith(" 0.0")
-                ]
-                assert zero == []
-                await asyncio.sleep(0)
+        # The import is provably in progress: its listing is held by the gate.
+        await asyncio.wait_for(gate.started.wait(), POLL_TIMEOUT)
+        metrics = (await client.get("/metrics", headers=METRICS_AUTH)).text
+        assert "dbbackup_cache_rebuilding 1.0" in metrics
+        zero = [
+            ln
+            for ln in metrics.splitlines()
+            if ln.startswith("dbbackup_last_") and ln.endswith(" 0.0")
+        ]
+        assert zero == []
+        gate.release.set()
+        await wait_rebuilt(client)
+        metrics = (await client.get("/metrics", headers=METRICS_AUTH)).text
+        assert "dbbackup_cache_rebuilding 0.0" in metrics
+        assert 'dbbackup_last_status{database="shop",job="j",target="nas"} 1.0' in metrics
 
 
-async def test_existing_cache_no_auto_import(tmp_path: Path) -> None:
-    cfg = config(tmp_path)
+async def test_existing_cache_no_auto_import(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import db_backup.history_store as hs
+
+    calls: list[object] = []
+
+    async def spy(*args: Any, **kwargs: Any) -> Any:
+        calls.append(args)
+        raise AssertionError("history imported without a fresh cache")
+
+    cfg = config(tmp_path, reconcile_interval=timedelta(milliseconds=20))
     app = create_app(cfg, start_background=False)
     async with app.router.lifespan_context(app):
         pass
     _seed_history(tmp_path, datetime.now(UTC) - timedelta(hours=1))
+    monkeypatch.setattr(hs, "import_history", spy)
     app = create_app(cfg, start_background=True)
     async with app.router.lifespan_context(app), client_for(app) as client:
-        await asyncio.sleep(0.1)
+        # A periodic reconcile completed, so run_forever is past its start-up branch.
+        async with asyncio.timeout(POLL_TIMEOUT):
+            while (await client.get("/api/v1/status")).json()["last_reconcile_at"] is None:
+                await asyncio.sleep(0.01)
+        assert calls == []
         assert app.state.state.last_history_import is None
         assert (await client.get("/api/v1/jobs/j")).json()["history"] == []
+
+
+class ImportGate:
+    """Delegates to ``inner``; blocks prefixed listings (history import) until released."""
+
+    def __init__(self, inner: Storage) -> None:
+        self.inner = inner
+        self.name = inner.name
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def list(self, prefix: str = "") -> list[StoredObject]:
+        if prefix:
+            self.started.set()
+            await self.release.wait()
+        return await self.inner.list(prefix)
+
+    async def open_reader(self, key: str) -> Any:
+        return await self.inner.open_reader(key)
+
+    async def close(self) -> None:
+        pass
+
+
+async def test_shutdown_cancels_running_manual_import(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    _seed_history(tmp_path, datetime.now(UTC) - timedelta(hours=1))
+    gate = ImportGate(LocalStorage("nas", tmp_path / "nas"))
+    storages: dict[str, Storage] = {"nas": gate}  # type: ignore[dict-item]
+    app = create_app(config(tmp_path), storages=storages, start_background=False)
+    caplog.set_level(logging.DEBUG)
+    async with app.router.lifespan_context(app):
+        importer = app.state.importer
+        assert importer.start() is True
+        await asyncio.wait_for(gate.started.wait(), POLL_TIMEOUT)
+        task = importer._task
+    # Shutdown cancelled and awaited the import before the cache was closed.
+    assert task.done() and task.cancelled()
+    gate.release.set()
+    await asyncio.sleep(0)
+    assert not any("history import failed" in r.getMessage() for r in caplog.records)
+    assert not any(r.levelno >= logging.ERROR for r in caplog.records)

@@ -449,14 +449,35 @@ async def test_importer_single_flight(tmp_path: Path) -> None:
     assert importer.start() is True
     await asyncio.wait_for(storage.started.wait(), 2)
     assert importer.running is True
-    assert await importer.run() is None
     assert importer.start() is False
+    # run() joins the running import instead of starting a second one.
+    joined = asyncio.create_task(importer.run())
+    await asyncio.sleep(0)
+    assert not joined.done()
+    first = importer._task
     storage.release.set()
-    async with asyncio.timeout(2):
-        while importer.running:
-            await asyncio.sleep(0.005)
+    result = await asyncio.wait_for(joined, 2)
+    assert result is not None and result.skipped_targets == []
+    assert importer._task is first and importer.running is False
     assert importer.start() is True
-    await asyncio.sleep(0.05)
+    second = importer._task
+    assert second is not None and second is not first
+    await asyncio.wait_for(second, 2)  # never close the cache under a running import
+    await cache.close()
+
+
+async def test_importer_stop_cancels_running_import(tmp_path: Path) -> None:
+    cache = await open_cache(tmp_path)
+    storage = GateStorage(LocalStorage("nas", tmp_path / "nas"))
+    jobs = [make_job(name="j", targets=("nas",))]
+    state = StateService(cache, jobs, ZoneInfo("UTC"))
+    importer = HistoryImporter(jobs, {"nas": storage}, cache, state)  # type: ignore[dict-item]
+    await importer.stop()  # nothing running: no-op
+    assert importer.start() is True
+    await asyncio.wait_for(storage.started.wait(), 2)
+    task = importer._task
+    await importer.stop()
+    assert task is not None and task.cancelled() and importer.running is False
     await cache.close()
 
 
