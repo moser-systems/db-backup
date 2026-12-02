@@ -10,6 +10,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from db_backup.config import S3Target
 from db_backup.storage.base import (
+    READ_CHUNK,
     Reader,
     StorageError,
     StorageNotFound,
@@ -145,7 +146,7 @@ class _S3Reader:
 
     async def chunks(self) -> AsyncIterator[bytes]:
         try:
-            async for chunk in self._body.iter_chunks():
+            async for chunk in self._body.iter_chunks(READ_CHUNK):
                 yield chunk
         except (ClientError, BotoCoreError) as e:
             raise _err("read", e) from e

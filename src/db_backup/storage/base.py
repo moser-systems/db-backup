@@ -4,6 +4,8 @@ from collections.abc import AsyncIterator, Awaitable
 from dataclasses import dataclass
 from typing import Protocol
 
+READ_CHUNK = 1024 * 1024  # bytes per read chunk, shared by all backends
+
 
 class StorageError(Exception):
     """A storage operation failed."""

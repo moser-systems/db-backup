@@ -7,6 +7,7 @@ from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
 from db_backup.storage.base import (
+    READ_CHUNK,
     Reader,
     StorageError,
     StorageNotFound,
@@ -16,7 +17,6 @@ from db_backup.storage.base import (
 )
 
 PARTIAL = ".partial"
-CHUNK = 1024 * 1024
 
 
 class _LocalWriter:
@@ -70,7 +70,7 @@ class _LocalReader:
     async def chunks(self) -> AsyncIterator[bytes]:
         while True:
             try:
-                data = await asyncio.to_thread(self._fh.read, CHUNK)
+                data = await asyncio.to_thread(self._fh.read, READ_CHUNK)
             except (OSError, ValueError) as e:
                 raise StorageError(f"read failed: {e}") from e
             if not data:
