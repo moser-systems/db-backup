@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import getpass
 import json
 import logging
 import sys
@@ -11,6 +12,7 @@ from typing import Any
 import uvicorn
 
 from db_backup.app import create_app
+from db_backup.auth import hash_password
 from db_backup.config import ConfigError, Settings, load_config
 
 _STANDARD_ATTRS = frozenset(
@@ -45,7 +47,25 @@ def setup_logging(level: int = logging.INFO) -> None:
     root.setLevel(level)
 
 
+def _hash_password_command() -> None:
+    """Read a password from a TTY prompt or stdin, print its hash. Never from argv."""
+    if sys.stdin.isatty():
+        password = getpass.getpass("Password: ")
+        if getpass.getpass("Repeat password: ") != password:
+            print("db-backup: passwords do not match", file=sys.stderr)
+            sys.exit(2)
+    else:
+        password = sys.stdin.readline().rstrip("\r\n")
+    if not password:
+        print("db-backup: password must not be empty", file=sys.stderr)
+        sys.exit(2)
+    print(hash_password(password))
+    sys.exit(0)
+
+
 def main() -> None:
+    if sys.argv[1:] == ["hash-password"]:
+        _hash_password_command()
     settings = Settings()
     try:
         cfg = load_config(settings.config)
