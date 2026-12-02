@@ -1,13 +1,21 @@
 """FTP / explicit FTPS storage (streaming uploads via aioftp)."""
 
 import ssl
+from collections.abc import AsyncIterator
 from pathlib import PurePosixPath
 from typing import Any
 
 import aioftp
 
 from db_backup.config import FtpTarget
-from db_backup.storage.base import StorageError, StoredObject, Writer, check_prefix
+from db_backup.storage.base import (
+    Reader,
+    StorageError,
+    StorageNotFound,
+    StoredObject,
+    Writer,
+    check_prefix,
+)
 
 PARTIAL = ".partial"
 
@@ -113,6 +121,41 @@ class _FtpWriter:
         await self._cleanup()
 
 
+class _FtpReader:
+    def __init__(self, storage: FtpStorage, client: Any, stream: Any, size: int | None) -> None:
+        self._s = storage
+        self._client = client
+        self._stream = stream
+        self.size = size
+        self._eof = False
+        self._closed = False
+
+    async def chunks(self) -> AsyncIterator[bytes]:
+        try:
+            async for block in self._stream.iter_by_block():
+                yield block
+        except _ERRORS as e:
+            raise self._s.err("read", e) from e
+        self._eof = True
+
+    async def aclose(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        if self._eof:
+            try:
+                await self._stream.finish()
+            except _ERRORS:
+                pass  # all data was already delivered
+            await self._s.disconnect(self._client)
+            return
+        try:
+            self._stream.close()
+        except Exception:  # noqa: BLE001
+            pass
+        self._client.close()
+
+
 class FtpStorage:
     def __init__(self, name: str, cfg: FtpTarget) -> None:
         self.name = name
@@ -174,6 +217,39 @@ class FtpStorage:
                 raise self.err("open", e) from e
             raise
         return _FtpWriter(self, client, stream, final)
+
+    async def open_reader(self, key: str) -> Reader:
+        path = self._full(key)
+        try:
+            client = await self.connect()
+        except _ERRORS as e:
+            raise self.err("connect", e) from e
+        try:
+            size = await self._probe_size(client, path)
+            stream = await client.download_stream(path)
+        except BaseException as e:
+            client.close()  # never leak the connection, even when cancelled
+            if isinstance(e, aioftp.StatusCodeError) and _is_550(e):
+                raise StorageNotFound("object not found") from e
+            if isinstance(e, _ERRORS):
+                raise self.err("open", e) from e
+            raise
+        return _FtpReader(self, client, stream, size)
+
+    async def _probe_size(self, client: Any, path: PurePosixPath) -> int | None:
+        """``SIZE`` the file: 550 means missing; servers without SIZE give ``None``."""
+        await client.command("TYPE I", "200")
+        try:
+            _, info = await client.command(f"SIZE {path}", "213")
+        except aioftp.StatusCodeError as e:
+            if _is_550(e):
+                raise
+            return None  # SIZE unsupported (500/502...): the download itself will tell
+        try:
+            size = int(info[-1].strip())
+        except ValueError, IndexError:
+            return None
+        return size if size >= 0 else None
 
     async def list(self, prefix: str = "") -> list[StoredObject]:
         check_prefix(prefix)

@@ -112,6 +112,9 @@ class FailingStorage:
         self.writers.append(w)
         return w
 
+    async def open_reader(self, key: str) -> Any:
+        raise StorageError("open_reader failed: host secret.example")
+
     async def list(self, prefix: str = "") -> list[StoredObject]:
         return []
 

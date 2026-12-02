@@ -2,12 +2,21 @@
 
 import asyncio
 import os
+from collections.abc import AsyncIterator
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
-from db_backup.storage.base import StorageError, StoredObject, Writer, check_prefix
+from db_backup.storage.base import (
+    Reader,
+    StorageError,
+    StorageNotFound,
+    StoredObject,
+    Writer,
+    check_prefix,
+)
 
 PARTIAL = ".partial"
+CHUNK = 1024 * 1024
 
 
 class _LocalWriter:
@@ -53,6 +62,25 @@ class _LocalWriter:
             raise StorageError(f"abort failed: {e}") from e
 
 
+class _LocalReader:
+    def __init__(self, fh: BinaryIO, size: int) -> None:
+        self._fh = fh
+        self.size: int | None = size
+
+    async def chunks(self) -> AsyncIterator[bytes]:
+        while True:
+            try:
+                data = await asyncio.to_thread(self._fh.read, CHUNK)
+            except (OSError, ValueError) as e:
+                raise StorageError(f"read failed: {e}") from e
+            if not data:
+                return
+            yield data
+
+    async def aclose(self) -> None:
+        await asyncio.to_thread(self._fh.close)
+
+
 class LocalStorage:
     def __init__(self, name: str, root: Path) -> None:
         self.name = name
@@ -80,6 +108,24 @@ class LocalStorage:
         except OSError as e:
             raise StorageError(f"open failed: {e}") from e
         return _LocalWriter(final, fh)
+
+    async def open_reader(self, key: str) -> Reader:
+        path = self._resolve(key)
+
+        def _open() -> _LocalReader:
+            fh = path.open("rb")
+            try:
+                return _LocalReader(fh, os.fstat(fh.fileno()).st_size)
+            except BaseException:
+                fh.close()
+                raise
+
+        try:
+            return await asyncio.to_thread(_open)
+        except (FileNotFoundError, NotADirectoryError, IsADirectoryError) as e:
+            raise StorageNotFound("object not found") from e
+        except OSError as e:
+            raise StorageError(f"open failed: {e}") from e
 
     def _list(self, prefix: str) -> list[StoredObject]:
         base = self.root / prefix if prefix else self.root

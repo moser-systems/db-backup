@@ -1,7 +1,7 @@
 """S3-compatible object storage (multipart streaming uploads)."""
 
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
 import aioboto3
@@ -9,7 +9,14 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from db_backup.config import S3Target
-from db_backup.storage.base import StorageError, StoredObject, Writer, check_prefix
+from db_backup.storage.base import (
+    Reader,
+    StorageError,
+    StorageNotFound,
+    StoredObject,
+    Writer,
+    check_prefix,
+)
 
 PART_SIZE = 8 * 1024 * 1024
 PARTIAL = ".partial"
@@ -121,6 +128,38 @@ class _S3Writer:
             raise _err("abort", e) from e
 
 
+async def _close_body(body: Any) -> None:
+    close = getattr(body, "close", None)
+    if close is not None:
+        res = close()
+        if hasattr(res, "__await__"):
+            await res
+
+
+class _S3Reader:
+    def __init__(self, stack: AsyncExitStack, body: Any, size: int | None) -> None:
+        self._stack = stack
+        self._body = body
+        self.size = size
+        self._closed = False
+
+    async def chunks(self) -> AsyncIterator[bytes]:
+        try:
+            async for chunk in self._body.iter_chunks():
+                yield chunk
+        except (ClientError, BotoCoreError) as e:
+            raise _err("read", e) from e
+
+    async def aclose(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            await self._stack.aclose()
+        except (ClientError, BotoCoreError) as e:
+            raise _err("close", e) from e
+
+
 class S3Storage:
     def __init__(self, name: str, cfg: S3Target) -> None:
         self.name = name
@@ -151,6 +190,28 @@ class S3Storage:
 
     async def open_writer(self, key: str) -> Writer:
         return _S3Writer(self, self._full(key))
+
+    async def open_reader(self, key: str) -> Reader:
+        full = self._full(key)
+        stack = AsyncExitStack()
+        try:
+            c = await stack.enter_async_context(self.client())
+            r = await c.get_object(Bucket=self.bucket, Key=full)
+            body = r["Body"]
+            stack.push_async_callback(_close_body, body)
+            return _S3Reader(stack, body, r.get("ContentLength"))
+        except BaseException as e:
+            try:
+                await stack.aclose()
+            except Exception:  # noqa: BLE001 - never mask the original error
+                pass
+            if isinstance(e, ClientError):
+                if e.response.get("Error", {}).get("Code") in ("NoSuchKey", "404", "NotFound"):
+                    raise StorageNotFound("object not found") from e
+                raise _err("open", e) from e
+            if isinstance(e, BotoCoreError):
+                raise _err("open", e) from e
+            raise
 
     async def list(self, prefix: str = "") -> list[StoredObject]:
         check_prefix(prefix)

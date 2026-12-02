@@ -1,12 +1,29 @@
 """Storage backends."""
 
 from db_backup.config import FtpTarget, LocalTarget, S3Target, TargetConfig
-from db_backup.storage.base import Storage, StorageError, StoredObject, Writer
+from db_backup.storage.base import (
+    Reader,
+    Storage,
+    StorageError,
+    StorageNotFound,
+    StoredObject,
+    Writer,
+    read_bytes,
+)
 from db_backup.storage.ftp import FtpStorage
 from db_backup.storage.local import LocalStorage
 from db_backup.storage.s3 import S3Storage
 
-__all__ = ["Storage", "StorageError", "StoredObject", "Writer", "build_storage"]
+__all__ = [
+    "Reader",
+    "Storage",
+    "StorageError",
+    "StorageNotFound",
+    "StoredObject",
+    "Writer",
+    "build_storage",
+    "read_bytes",
+]
 
 
 def build_storage(name: str, cfg: TargetConfig) -> Storage:
