@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import hmac
-from http.cookies import SimpleCookie
 from typing import Any
 from urllib.parse import quote, urlsplit
 
 from pydantic import SecretStr
+from starlette.requests import cookie_parser
 from starlette.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -67,17 +67,16 @@ class AccessMiddleware:
         raw = _header(scope, b"cookie")
         if not raw:
             return False
-        cookie: SimpleCookie = SimpleCookie()
-        try:
-            cookie.load(raw)
-        except Exception:
-            return False
-        morsel = cookie.get(SESSION_COOKIE)
-        return self.sessions.valid(morsel.value if morsel else None)
+        return self.sessions.valid(cookie_parser(raw).get(SESSION_COOKIE))
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
+        if scope["type"] == "lifespan":
             await self.app(scope, receive, send)
+            return
+        if scope["type"] != "http":
+            # No websocket routes exist; deny rather than pass through unchecked.
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
             return
         response = self._check(scope)
         if response is None:
@@ -93,7 +92,11 @@ class AccessMiddleware:
         if path in _OPEN_EXACT or path.startswith("/static/"):
             return None
         if path == "/metrics":
-            if self.auth.metrics_token is None or _bearer_matches(scope, self.auth.metrics_token):
+            if (
+                self.auth.metrics_token is None
+                or self._has_session(scope)
+                or _bearer_matches(scope, self.auth.metrics_token)
+            ):
                 return None
             return _unauthorized()
         if path == "/api/v1" or path.startswith("/api/v1/"):

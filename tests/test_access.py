@@ -8,7 +8,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from db_backup.access import SESSION_COOKIE, safe_next
+from db_backup.access import SESSION_COOKIE, AccessMiddleware, safe_next
 from db_backup.app import create_app
 from db_backup.auth import SessionStore
 from db_backup.config import AppConfig, AuthSettings
@@ -119,7 +119,7 @@ async def test_every_route_protected(app: FastAPI, anon: httpx.AsyncClient) -> N
     for path in _route_paths(app.routes):
         for part in [p for p in path.split("/") if p.startswith("{")]:
             path = path.replace(part, "x")
-        if path in whitelist or path.startswith("/static"):
+        if path in whitelist or path == "/static" or path.startswith("/static/"):
             continue
         r = await anon.get(path)
         assert r.status_code in (401, 303), (path, r.status_code)
@@ -153,3 +153,37 @@ def test_safe_next_ok(value: str) -> None:
 )
 def test_safe_next_rejected(value: str | None) -> None:
     assert safe_next(value) == "/"
+
+
+async def test_metrics_accepts_session(app: FastAPI, anon: httpx.AsyncClient) -> None:
+    anon.cookies.set(SESSION_COOKIE, app.state.sessions.create())
+    assert (await anon.get("/metrics")).status_code == 200
+
+
+@pytest.mark.parametrize("junk", ['a={"x":1}', "theme=a b", "a=1; b=\\"])
+async def test_session_cookie_after_malformed_cookie(
+    app: FastAPI, anon: httpx.AsyncClient, junk: str
+) -> None:
+    sid = app.state.sessions.create()
+    r = await anon.get("/api/v1/status", headers={"Cookie": f"{junk}; {SESSION_COOKIE}={sid}"})
+    assert r.status_code == 200
+
+
+async def test_websocket_scope_closed_without_calling_app(app: FastAPI) -> None:
+    calls: list[str] = []
+
+    async def inner(scope: Any, receive: Any, send: Any) -> None:
+        calls.append("called")
+
+    mw = AccessMiddleware(inner, auth=app.state.config.auth, sessions=app.state.sessions)
+    sent: list[dict[str, Any]] = []
+
+    async def send(msg: dict[str, Any]) -> None:
+        sent.append(msg)
+
+    async def receive() -> dict[str, Any]:
+        return {}
+
+    await mw({"type": "websocket", "path": "/ws", "headers": []}, receive, send)
+    assert sent == [{"type": "websocket.close", "code": 1008}]
+    assert calls == []
