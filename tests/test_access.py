@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -134,6 +135,27 @@ async def test_cross_origin_post_rejected(client: httpx.AsyncClient) -> None:
     assert r.status_code == 403
     r = await client.post("/logout", headers={"Origin": "http://test"})
     assert r.status_code == 303
+
+
+async def test_cross_origin_rejection_logged(
+    anon: httpx.AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Typical nginx default: Host rewritten to the upstream, Origin is the public URL.
+    caplog.set_level(logging.WARNING, logger="db_backup.access")
+    r = await anon.post(
+        "/login",
+        headers={"Origin": "https://backup.example.com", "Host": "db-backup:8080"},
+    )
+    assert r.status_code == 403
+    recs = [rec for rec in caplog.records if rec.name == "db_backup.access"]
+    assert len(recs) == 1
+    rec = recs[0]
+    assert rec.levelno == logging.WARNING
+    assert rec.origin == "https://backup.example.com"  # type: ignore[attr-defined]
+    assert rec.host == "db-backup:8080"  # type: ignore[attr-defined]
+    assert rec.path == "/login"  # type: ignore[attr-defined]
+    text = rec.getMessage()
+    assert "https://backup.example.com" in text and "db-backup:8080" in text
 
 
 async def test_cross_origin_checked_before_auth(anon: httpx.AsyncClient) -> None:

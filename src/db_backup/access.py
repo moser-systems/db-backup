@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import logging
 from typing import Any
 from urllib.parse import quote, urlsplit
 
@@ -13,6 +14,8 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from db_backup.auth import SessionStore
 from db_backup.config import AuthSettings
+
+logger = logging.getLogger(__name__)
 
 SESSION_COOKIE = "db_backup_session"
 
@@ -87,6 +90,15 @@ class AccessMiddleware:
     def _check(self, scope: Scope) -> Any:
         """Return a denial response, or None to let the request through."""
         if scope["method"] not in _SAFE_METHODS and not _same_origin(scope):
+            origin = _header(scope, b"origin")
+            host = _header(scope, b"host")
+            # Usually a reverse proxy that does not forward the original Host header.
+            logger.warning(
+                "cross-origin request rejected: origin %r does not match host %r",
+                origin,
+                host,
+                extra={"origin": origin, "host": host, "path": scope["path"]},
+            )
             return PlainTextResponse("Forbidden", status_code=403)
         path: str = scope["path"]
         if path in _OPEN_EXACT or path.startswith("/static/"):

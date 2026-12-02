@@ -225,6 +225,25 @@ proxy's `X-Forwarded-*` headers. The login throttle and the download audit `clie
 client address uvicorn sees: behind a proxy without trusted forwarded headers that is the proxy's
 IP, and all clients share one throttle bucket.
 
+**Reverse proxy: forward the original `Host`.** The cross-origin check compares the browser's
+`Origin` header with the `Host` header the app receives, so the proxy must pass the original
+`Host` (including a non-default port) through unchanged. Traefik and Caddy do this by default;
+nginx does not (`proxy_pass` sends the upstream name, e.g. `db-backup:8080`, and `Host $host`
+drops the port). For nginx use:
+
+```nginx
+location / {
+    proxy_pass http://db-backup:8080;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+```
+
+Symptom of a wrong `Host`: every `POST`, including the login form, answers a bare
+`403 Forbidden`, and the log shows a warning `cross-origin request rejected: origin '…' does not
+match host '…'` with the `origin`, `host` and `path` fields.
+
 **Create the password hash.** `db-backup hash-password` reads the password from stdin or the
 terminal (never as an argument, so it stays out of shell history and process lists) and prints the
 hash:
