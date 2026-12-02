@@ -238,7 +238,7 @@ deshalb wie bisher. Das ist mit einem Test abgesichert, auch für eine DB namens
    Cache vorbefüllt. So geht beim Update auf diese Version bzw. nach manuellem Löschen des Files
    keine Historie verloren, die der Cache noch kennt. Das widerspricht nicht Punkt 2: Ein
    bestehendes File wird nie durch den Cache ersetzt. (Mein Call, nach Builder-Review.)
-   Ist das File unlesbar, kaputt oder von einer unbekannten Ist es unlesbar, kaputt oder von einer unbekannten
+   Ist das File unlesbar, kaputt oder von einer unbekannten
    `version`, wird es **nicht** überschrieben: Fehler loggen, diesen Lauf nicht schreiben. Ein
    kaputtes File muss man bewusst löschen. Das ist meine Wahl, damit ein Bug in einer neuen
    Version keine Historie vernichtet.
