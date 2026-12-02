@@ -11,6 +11,8 @@ import yaml
 
 from tests.auth_helpers import AUTH
 
+pytest_plugins = ["tests.moto_fixtures"]
+
 MINIMAL_YAML = """
 targets:
   local1:

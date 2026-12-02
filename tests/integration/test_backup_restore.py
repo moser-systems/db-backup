@@ -11,8 +11,9 @@ from typing import Any
 
 import pytest
 
+from db_backup.app import make_job_runner
 from db_backup.config import DbServer, Job, Retention
-from db_backup.dumpers import MariaDbDumper, PostgresDumper
+from db_backup.dumpers import MariaDbDumper, PostgresDumper, make_dumper
 from db_backup.runner import run_job
 from db_backup.storage.local import LocalStorage
 from tests.fakes import RecordingRecorder
@@ -156,3 +157,67 @@ async def test_postgres_backup_restores(postgres: Any, tmp_path: Path) -> None:
     )
     assert proc.returncode == 0, proc.stderr.decode(errors="replace")
     assert _psql(srv, "restored", "SELECT count(*) FROM t").strip() == str(ROWS)
+
+
+async def test_download_restores_mariadb(mariadb: Any, tmp_path: Path) -> None:
+    """Back up through the app, download over HTTP after logging in, restore under a new name."""
+    import httpx
+
+    from db_backup.app import create_app
+    from db_backup.config import AppConfig
+    from tests.auth_helpers import AUTH, login
+
+    root_srv = _server(mariadb, "mariadb", 3306, user="root", password="rootpw")
+    _mariadb(root_srv, "DROP TABLE IF EXISTS shop.t")
+    _mariadb(root_srv, "CREATE TABLE shop.t (id int)")
+    values = ",".join(f"({i})" for i in range(1, ROWS + 1))
+    _mariadb(root_srv, f"INSERT INTO shop.t VALUES {values}")
+
+    srv = _server(mariadb, "mariadb", 3306)
+    cfg = AppConfig.model_validate(
+        {
+            "auth": AUTH,
+            "server": {"cache_path": str(tmp_path / "cache" / "state.sqlite")},
+            "targets": {"local": {"type": "local", "path": str(tmp_path / "store")}},
+            "servers": {
+                "db": {
+                    "type": "mariadb",
+                    "host": srv.host,
+                    "port": srv.port,
+                    "user": srv.user,
+                    "password": srv.password.get_secret_value(),
+                }
+            },
+            "jobs": [
+                {
+                    "name": "probe",
+                    "server": "db",
+                    "databases": ["shop"],
+                    "targets": ["local"],
+                    "compression": "none",
+                }
+            ],
+        }
+    )
+    storages = {"local": LocalStorage("local", tmp_path / "store")}
+    app = create_app(cfg, storages=storages, start_background=False)
+    async with app.router.lifespan_context(app):
+        run = make_job_runner(make_dumper, storages, app.state.state, app.state.cache, 50)
+        await run(cfg.resolved_jobs()[0])
+        (obj,) = [o for o in await storages["local"].list("probe/shop/") if o.key.endswith(".sql")]
+        filename = obj.key.rsplit("/", 1)[1]
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+            await login(c)
+            r = await c.get(f"/jobs/probe/backups/local/shop/{filename}")
+            assert r.status_code == 200
+            dump = r.content
+
+    # Restore under a scratch name: rewrite CREATE DATABASE / USE (README restore note).
+    sql = dump.decode().replace("`shop`", "`shop_restored`")
+    _mariadb(root_srv, "DROP DATABASE IF EXISTS shop_restored")
+    _mariadb(root_srv, "", stdin=sql.encode())
+    assert _mariadb(root_srv, "SELECT group_concat(id ORDER BY id) FROM shop_restored.t") == (
+        _mariadb(root_srv, "SELECT group_concat(id ORDER BY id) FROM shop.t")
+    )
+    assert _mariadb(root_srv, "SELECT count(*) FROM shop_restored.t").strip() == str(ROWS)
