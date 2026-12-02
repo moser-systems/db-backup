@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 WILDCARD = "*"
 LAST_RECONCILE_KEY = "last_reconcile"
+LAST_HISTORY_IMPORT_KEY = "last_history_import"
 
 
 @dataclass
@@ -70,6 +71,7 @@ class _View:
     job_failures: dict[str, tuple[datetime, str]] = field(default_factory=dict)
     durations: dict[tuple[str, str], float] = field(default_factory=dict)
     last_reconcile_at: datetime | None = None
+    last_history_import: datetime | None = None
 
 
 class StateService(ResultRecorder):
@@ -105,6 +107,10 @@ class StateService(ResultRecorder):
     def jobs(self) -> list[Job]:
         return list(self._jobs.values())
 
+    @property
+    def last_history_import(self) -> datetime | None:
+        return self._view.last_history_import
+
     def expected_interval(self, job: str) -> float:
         return self._intervals[job]
 
@@ -122,7 +128,9 @@ class StateService(ResultRecorder):
             durations = await self._cache.latest_durations()
             raw = await self._cache.get_meta(LAST_RECONCILE_KEY)
             last = datetime.fromisoformat(raw) if raw else None
-            self._view = _View(rows, failures, durations, last)
+            raw_import = await self._cache.get_meta(LAST_HISTORY_IMPORT_KEY)
+            last_import = datetime.fromisoformat(raw_import) if raw_import else None
+            self._view = _View(rows, failures, durations, last, last_import)
 
     async def record(self, result: DatabaseResult) -> None:
         await self._cache.record_result(result)

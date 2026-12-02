@@ -14,6 +14,7 @@ import asyncio
 import logging
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
 
 from db_backup.cache import Cache, LatestBackup
 from db_backup.config import Job
@@ -21,6 +22,9 @@ from db_backup.naming import parse_backup_key
 from db_backup.runner import utcnow
 from db_backup.state import LAST_RECONCILE_KEY, StateService
 from db_backup.storage.base import Storage
+
+if TYPE_CHECKING:
+    from db_backup.history_store import HistoryImporter
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +82,9 @@ class Reconciler:
         interval: timedelta,
         *,
         clock: Callable[[], datetime] = utcnow,
+        importer: HistoryImporter | None = None,
     ) -> None:
+        self._importer = importer
         self._jobs = jobs
         self._storages = storages
         self._cache = cache
@@ -103,6 +109,8 @@ class Reconciler:
             self._state.rebuilding = True
             try:
                 await self._run_once()
+                if self._importer is not None:
+                    await self._importer.run()  # logs its own failures
                 # Reload *before* clearing the flag so no scrape sees the pre-scan
                 # view as "known" (would export 0 → false alarm).
                 await self._reload()

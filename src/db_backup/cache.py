@@ -7,10 +7,14 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import aiosqlite
 
 from db_backup.runner import DatabaseResult
+
+if TYPE_CHECKING:
+    from db_backup.history_store import HistoryRun
 
 SCHEMA_VERSION = 1
 
@@ -262,6 +266,73 @@ class Cache:
             except BaseException:
                 await self._db.rollback()
                 raise
+
+    async def import_runs(
+        self, job: str, database: str, target: str, runs: list[HistoryRun]
+    ) -> int:
+        """Merge store history into the cache; return the number of inserted runs."""
+        if not runs:
+            return 0
+        key = (job, database, target)
+        ordered = sorted(runs, key=lambda r: r.started_at)
+        newest = ordered[-1]
+        async with self._lock:
+            try:
+                inserted = 0
+                for r in ordered:
+                    cur = await self._db.execute(
+                        "INSERT INTO runs (job, database, target, started_at, finished_at, ok,"
+                        " size, error) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS ("
+                        " SELECT 1 FROM runs WHERE job = ? AND database = ? AND target = ?"
+                        " AND started_at = ?)",
+                        (
+                            *key,
+                            _enc(r.started_at),
+                            _enc(r.finished_at),
+                            int(r.ok),
+                            r.size,
+                            r.error,
+                            *key,
+                            _enc(r.started_at),
+                        ),
+                    )
+                    inserted += cur.rowcount
+                await self._db.execute(
+                    "DELETE FROM runs WHERE job = ? AND database = ? AND target = ? AND id NOT IN ("
+                    " SELECT id FROM runs WHERE job = ? AND database = ? AND target = ?"
+                    " ORDER BY started_at DESC, id DESC LIMIT ?)",
+                    (*key, *key, self._history_keep),
+                )
+                await self._apply_import_state(key, newest)
+                await self._db.commit()
+            except BaseException:
+                await self._db.rollback()
+                raise
+        return inserted
+
+    async def _apply_import_state(self, key: tuple[str, str, str], newest: HistoryRun) -> None:
+        async with self._db.execute(
+            "SELECT last_success_at, last_attempt_at FROM state"
+            " WHERE job = ? AND database = ? AND target = ?",
+            key,
+        ) as cur:
+            row = await cur.fetchone()
+        success = _dec(row[0]) if row else None
+        attempt = _dec(row[1]) if row else None
+        if row is not None and attempt is not None and attempt >= newest.started_at:
+            return
+        if success is not None and success >= newest.started_at.replace(microsecond=0):
+            at, ok, error = success, 1, None
+        else:
+            at, ok, error = newest.started_at, int(newest.ok), newest.error
+        await self._db.execute(
+            "INSERT INTO state (job, database, target, last_attempt_at, last_ok, last_error)"
+            " VALUES (?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT (job, database, target) DO UPDATE SET"
+            " last_attempt_at = excluded.last_attempt_at, last_ok = excluded.last_ok,"
+            " last_error = excluded.last_error",
+            (*key, _enc(at), ok, error),
+        )
 
     async def states(self) -> list[StateRow]:
         async with self._db.execute(

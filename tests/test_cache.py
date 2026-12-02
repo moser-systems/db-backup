@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from db_backup.cache import Cache, LatestBackup
+from db_backup.history_store import HistoryRun
 from db_backup.runner import DatabaseResult, TargetResult
 from db_backup.status import ErrorCategory
 
@@ -204,4 +205,83 @@ async def test_runs_for_newest_first_scoped(tmp_path: Path) -> None:
     rows = await cache.runs_for("j", "d", "t1", 3)
     assert [r.started_at for r in rows] == [T0 + timedelta(hours=i) for i in (3, 2, 1)]
     assert {(r.job, r.database, r.target) for r in rows} == {("j", "d", "t1")}
+    await cache.close()
+
+
+def hrun(
+    start: datetime, *, ok: bool = True, error: str | None = None, size: int | None = 7
+) -> HistoryRun:
+    return HistoryRun(start, start + timedelta(seconds=5), ok, size if ok else None, error)
+
+
+async def test_import_runs_dedupes(tmp_path: Path) -> None:
+    cache, _ = await Cache.open(tmp_path / "c.sqlite", 10)
+    runs = [hrun(T0 + timedelta(hours=i, microseconds=250000)) for i in range(3)]
+    assert await cache.import_runs("j", "d", "t1", runs) == 3
+    assert await cache.import_runs("j", "d", "t1", runs) == 0
+    assert await cache.import_runs("j", "d", "t1", []) == 0
+    got = await cache.history("j", 50)
+    assert len(got) == 3
+    assert {r.started_at for r in got} == {r.started_at for r in runs}
+    await cache.close()
+
+
+async def test_import_trims_to_keep_newest(tmp_path: Path) -> None:
+    cache, _ = await Cache.open(tmp_path / "c.sqlite", 2)
+    runs = [hrun(T0 + timedelta(hours=i)) for i in range(4)]
+    await cache.import_runs("j", "d", "t1", runs)
+    got = await cache.runs_for("j", "d", "t1", 10)
+    assert sorted(r.started_at for r in got) == [runs[2].started_at, runs[3].started_at]
+    await cache.close()
+
+
+async def test_import_does_not_override_newer_live_attempt(tmp_path: Path) -> None:
+    cache, _ = await Cache.open(tmp_path / "c.sqlite", 10)
+    await cache.record_result(result(at=T0 + timedelta(hours=5), ok=True))
+    await cache.import_runs("j", "d", "t1", [hrun(T0, ok=False, error="dump_failed")])
+    (row,) = await cache.states()
+    assert row.last_ok is True
+    assert row.last_attempt_at == T0 + timedelta(hours=5)
+    assert row.last_error is None
+    await cache.close()
+
+
+async def test_import_sets_failed_state_when_newest_failed(tmp_path: Path) -> None:
+    cache, _ = await Cache.open(tmp_path / "c.sqlite", 10)
+    ok_run = hrun(T0)
+    bad = hrun(T0 + timedelta(hours=1), ok=False, error="dump_failed")
+    await cache.import_runs("j", "d", "t1", [ok_run, bad])
+    (row,) = await cache.states()
+    assert row.last_ok is False
+    assert row.last_attempt_at == bad.started_at
+    assert row.last_error == "dump_failed"
+    assert row.last_success_at is None
+    await cache.close()
+
+
+async def test_import_newer_backup_beats_older_failure(tmp_path: Path) -> None:
+    cache, _ = await Cache.open(tmp_path / "c.sqlite", 10)
+    success = T0
+    await cache.apply_reconcile(
+        [LatestBackup("j", "d", "t1", success, 9)], {"t1"}, T0 + timedelta(days=1)
+    )
+    bad = hrun(success - timedelta(hours=1, microseconds=-250000), ok=False, error="dump_failed")
+    await cache.import_runs("j", "d", "t1", [bad])
+    (row,) = await cache.states()
+    assert row.last_ok is True
+    assert row.last_attempt_at == success
+    assert row.last_error is None
+    assert row.last_success_at == success
+    await cache.close()
+
+
+async def test_import_same_run_second_precision(tmp_path: Path) -> None:
+    cache, _ = await Cache.open(tmp_path / "c.sqlite", 10)
+    await cache.apply_reconcile(
+        [LatestBackup("j", "d", "t1", T0, 9)], {"t1"}, T0 + timedelta(days=1)
+    )
+    await cache.import_runs("j", "d", "t1", [hrun(T0 + timedelta(microseconds=400000))])
+    (row,) = await cache.states()
+    assert row.last_ok is True
+    assert row.last_error is None
     await cache.close()

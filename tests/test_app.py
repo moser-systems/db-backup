@@ -419,3 +419,68 @@ async def test_history_write_failure_keeps_status(
         await run(cfg.resolved_jobs()[0])
         body = (await client.get("/api/v1/status")).json()
         assert body["entries"][0]["status"] == "ok"
+
+
+def _seed_history(tmp_path: Path, started: datetime) -> None:
+    from db_backup.history_store import HistoryRun, render_history
+
+    nas = tmp_path / "nas"
+    (nas / "j" / "shop").mkdir(parents=True)
+    runs = [
+        HistoryRun(
+            started - timedelta(days=i),
+            started - timedelta(days=i) + timedelta(seconds=5),
+            True,
+            5,
+            None,
+        )
+        for i in range(3)
+    ]
+    (nas / "j" / "shop" / "history.json").write_bytes(render_history("j", "shop", "nas", runs, 50))
+    key = backup_key("j", "shop", started.replace(microsecond=0), "sql")
+    (nas / key).write_bytes(b"x" * 5)
+
+
+async def test_fresh_start_imports_history(tmp_path: Path) -> None:
+    started = datetime.now(UTC) - timedelta(hours=1)
+    _seed_history(tmp_path, started)
+    app = create_app(config(tmp_path), start_background=True)
+    async with app.router.lifespan_context(app), client_for(app) as client:
+        await wait_rebuilt(client)
+        history = (await client.get("/api/v1/jobs/j")).json()["history"]
+        assert len(history) == 3
+        assert app.state.state.last_history_import is not None
+        metrics = (await client.get("/metrics", headers=METRICS_AUTH)).text
+        assert 'dbbackup_last_status{database="shop",job="j",target="nas"} 1.0' in metrics
+
+
+async def test_rebuilding_metrics_have_no_zero_during_import(tmp_path: Path) -> None:
+    started = datetime.now(UTC) - timedelta(hours=1)
+    _seed_history(tmp_path, started)
+    app = create_app(config(tmp_path), start_background=True)
+    async with app.router.lifespan_context(app), client_for(app) as client:
+        async with asyncio.timeout(POLL_TIMEOUT):
+            while True:
+                metrics = (await client.get("/metrics", headers=METRICS_AUTH)).text
+                if "dbbackup_cache_rebuilding 1.0" not in metrics:
+                    break
+                zero = [
+                    ln
+                    for ln in metrics.splitlines()
+                    if ln.startswith("dbbackup_last_") and ln.endswith(" 0.0")
+                ]
+                assert zero == []
+                await asyncio.sleep(0)
+
+
+async def test_existing_cache_no_auto_import(tmp_path: Path) -> None:
+    cfg = config(tmp_path)
+    app = create_app(cfg, start_background=False)
+    async with app.router.lifespan_context(app):
+        pass
+    _seed_history(tmp_path, datetime.now(UTC) - timedelta(hours=1))
+    app = create_app(cfg, start_background=True)
+    async with app.router.lifespan_context(app), client_for(app) as client:
+        await asyncio.sleep(0.1)
+        assert app.state.state.last_history_import is None
+        assert (await client.get("/api/v1/jobs/j")).json()["history"] == []

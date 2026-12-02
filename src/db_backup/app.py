@@ -20,7 +20,7 @@ from db_backup.cache import Cache
 from db_backup.config import AppConfig, DbServer, Job
 from db_backup.downloads import router as downloads_router
 from db_backup.dumpers import Dumper, make_dumper
-from db_backup.history_store import write_result_history
+from db_backup.history_store import HistoryImporter, write_result_history
 from db_backup.metrics import Metrics
 from db_backup.reconcile import Reconciler
 from db_backup.runner import ResultRecorder, run_job, utcnow
@@ -130,7 +130,10 @@ def create_app(
                 max_concurrent=srv.max_concurrent_jobs,
                 on_skip=metrics.inc_skipped,
             )
-            reconciler = Reconciler(jobs, active, cache, state, srv.reconcile_interval)
+            importer = HistoryImporter(jobs, active, cache, state)
+            reconciler = Reconciler(
+                jobs, active, cache, state, srv.reconcile_interval, importer=importer
+            )
 
             app.state.config = config
             app.state.cache = cache
@@ -138,6 +141,7 @@ def create_app(
             app.state.metrics = metrics
             app.state.storages = active
             app.state.scheduler = scheduler
+            app.state.importer = importer
             app.state.reconciler_task = None
 
             if start_background:

@@ -13,13 +13,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
 from db_backup.cache import Cache, RunRow
-from db_backup.runner import DatabaseResult, TargetResult
+from db_backup.config import Job
+from db_backup.runner import DatabaseResult, TargetResult, utcnow
+from db_backup.state import LAST_HISTORY_IMPORT_KEY, StateService
 from db_backup.status import ErrorCategory
 from db_backup.storage import Storage, StorageError, StorageNotFound, read_bytes
 from db_backup.storage.base import Writer
@@ -217,3 +219,109 @@ async def write_result_history(
         await asyncio.gather(*jobs)
     except Exception:
         logger.error("history write failed", extra={"job": result.job, "database": result.database})
+
+
+@dataclass
+class ImportResult:
+    imported: int
+    skipped_targets: list[str]
+    skipped_files: int
+
+
+async def _import_target(
+    job: Job, target: str, storage: Storage, cache: Cache, result: ImportResult
+) -> None:
+    """Import all history files of ``job`` on ``target``; raises on listing failure/timeout."""
+    async with asyncio.timeout(HISTORY_TIMEOUT):
+        objects = await storage.list(f"{job.name}/")
+        keys = sorted(o.key for o in objects)
+        for key in keys:
+            parts = key.split("/")
+            if len(parts) != 3 or parts[0] != job.name or parts[2] != "history.json":
+                continue
+            database = parts[1]
+            log = {"job": job.name, "target": target, "database": database}
+            try:
+                runs, _ = parse_history(await read_bytes(storage, key))
+            except TimeoutError:
+                raise
+            except Exception:
+                logger.warning("history import: file unreadable", extra=log)
+                result.skipped_files += 1
+                continue
+            result.imported += await cache.import_runs(job.name, database, target, runs)
+
+
+async def import_history(
+    jobs: list[Job], storages: Mapping[str, Storage], cache: Cache
+) -> ImportResult:
+    """Read every ``<job>/<db>/history.json`` of every job target into the cache."""
+    result = ImportResult(0, [], 0)
+    skipped: set[str] = set()
+    for job in jobs:
+        for target in job.targets:
+            storage = storages.get(target)
+            if storage is None:
+                skipped.add(target)
+                continue
+            try:
+                await _import_target(job, target, storage, cache, result)
+            except Exception as e:
+                # TimeoutError is an Exception; storage text stays out of the log.
+                logger.warning(
+                    "history import: target skipped", extra={"job": job.name, "target": target}
+                )
+                logger.debug("history import error detail: %r", e, extra={"target": target})
+                skipped.add(target)
+    result.skipped_targets = sorted(skipped)
+    logger.info(
+        "history import done",
+        extra={
+            "imported": result.imported,
+            "skipped_targets": len(result.skipped_targets),
+            "skipped_files": result.skipped_files,
+        },
+    )
+    return result
+
+
+class HistoryImporter:
+    """Single-flight import of store history into the cache."""
+
+    def __init__(
+        self,
+        jobs: list[Job],
+        storages: Mapping[str, Storage],
+        cache: Cache,
+        state: StateService,
+        *,
+        clock: Callable[[], datetime] = utcnow,
+    ) -> None:
+        self._jobs = jobs
+        self._storages = storages
+        self._cache = cache
+        self._state = state
+        self._clock = clock
+        self._task: asyncio.Task[ImportResult | None] | None = None
+        self.running = False
+
+    async def run(self) -> ImportResult | None:
+        if self.running:
+            return None
+        self.running = True
+        try:
+            result = await import_history(self._jobs, self._storages, self._cache)
+            await self._cache.set_meta(LAST_HISTORY_IMPORT_KEY, self._clock().isoformat())
+            await self._state.load()
+            return result
+        except Exception:
+            logger.exception("history import failed")
+            return None
+        finally:
+            self.running = False
+
+    def start(self) -> bool:
+        if self.running or (self._task is not None and not self._task.done()):
+            return False
+        self._task = asyncio.create_task(self.run(), name="history-import")
+        return True

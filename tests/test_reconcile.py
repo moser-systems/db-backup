@@ -229,3 +229,34 @@ async def test_reconciler_survives_errors(cache: Cache, tmp_path: Path) -> None:
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+
+
+async def test_reconciler_initial_runs_importer_while_rebuilding(
+    cache: Cache, tmp_path: Path
+) -> None:
+    jobs = [make_job(name="j", targets=("nas",))]
+    state = StateService(cache, jobs, TZ, clock=fixed_clock())
+    seen: list[bool] = []
+
+    class Spy:
+        async def run(self) -> None:
+            seen.append(state.rebuilding)
+
+    reconciler = Reconciler(
+        jobs,
+        {"nas": LocalStorage("nas", tmp_path / "nas")},
+        cache,
+        state,
+        timedelta(hours=24),
+        clock=fixed_clock(),
+        importer=Spy(),  # type: ignore[arg-type]
+    )
+    task = asyncio.create_task(reconciler.run_forever(initial=True))
+    try:
+        await wait_for(lambda: seen)
+        await wait_for(lambda: not state.rebuilding)
+        assert seen == [True]
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task

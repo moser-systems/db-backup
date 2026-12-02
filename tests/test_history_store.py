@@ -1,27 +1,32 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from db_backup.cache import Cache
 from db_backup.history_store import (
     HistoryFileError,
+    HistoryImporter,
     HistoryRun,
     history_key,
+    import_history,
     parse_history,
     render_history,
     write_history,
     write_result_history,
 )
 from db_backup.runner import DatabaseResult, TargetResult
+from db_backup.state import StateService
 from db_backup.status import ErrorCategory
-from db_backup.storage.base import Storage
+from db_backup.storage.base import Storage, StoredObject
 from db_backup.storage.local import LocalStorage
-from tests.fakes import FailingStorage
+from tests.fakes import FIXED_NOW, FailingListStorage, FailingStorage, fixed_clock, make_job
 
 T0 = datetime(2026, 12, 2, 2, 0, tzinfo=UTC)
 
@@ -240,4 +245,108 @@ async def test_partially_invalid_file_not_overwritten(tmp_path: Path) -> None:
     with pytest.raises(HistoryFileError):
         await write_history(LocalStorage("nas", root), cache, result_at(0), "nas", 50)
     assert path.read_bytes() == content
+    await cache.close()
+
+
+async def test_import_history_reads_all_job_targets(tmp_path: Path) -> None:
+    root = tmp_path / "nas"
+    for db in ("shop", "crm"):
+        data = render_history("j", db, "other", [run_at(0), run_at(1)], 50)
+        (root / "j" / db).mkdir(parents=True)
+        (root / "j" / db / "history.json").write_bytes(data)
+    (root / "j" / "shop" / "a.sql").write_bytes(b"x")
+    (root / "j" / "shop" / "deep").mkdir()
+    (root / "j" / "shop" / "deep" / "history.json").write_bytes(b"{}")
+    cache = await open_cache(tmp_path)
+    storage = LocalStorage("nas", root)
+    jobs = [make_job(name="j", targets=("nas",))]
+    res = await import_history(jobs, {"nas": storage}, cache)
+    assert (res.imported, res.skipped_targets, res.skipped_files) == (4, [], 0)
+    rows = await cache.history("j", 50)
+    assert {(r.database, r.target) for r in rows} == {("shop", "nas"), ("crm", "nas")}
+    await cache.close()
+
+
+async def test_import_skips_unreachable_target(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    cache = await open_cache(tmp_path)
+    await cache.record_result(result_at(0))
+    jobs = [make_job(name="j", targets=("bad",))]
+    with caplog.at_level(logging.DEBUG):
+        res = await import_history(jobs, {"bad": FailingListStorage()}, cache)
+    assert res.skipped_targets == ["bad"]
+    assert res.imported == 0
+    assert len(await cache.history("j", 10)) == 1
+    assert "secret" not in "".join(
+        r.getMessage() for r in caplog.records if r.levelno >= logging.INFO
+    )
+    await cache.close()
+
+
+async def test_import_skips_broken_file(tmp_path: Path) -> None:
+    root = tmp_path / "nas"
+    (root / "j" / "bad").mkdir(parents=True)
+    (root / "j" / "bad" / "history.json").write_bytes(b"not json")
+    (root / "j" / "shop").mkdir(parents=True)
+    (root / "j" / "shop" / "history.json").write_bytes(
+        render_history("j", "shop", "nas", [run_at(0)], 5)
+    )
+    cache = await open_cache(tmp_path)
+    jobs = [make_job(name="j", targets=("nas",))]
+    res = await import_history(jobs, {"nas": LocalStorage("nas", root)}, cache)
+    assert res.skipped_files == 1
+    assert res.imported == 1
+    assert res.skipped_targets == []
+    await cache.close()
+
+
+class GateStorage:
+    """Delegates to ``inner`` but blocks ``list`` until released."""
+
+    def __init__(self, inner: Storage) -> None:
+        self.inner = inner
+        self.name = inner.name
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def list(self, prefix: str = "") -> list[StoredObject]:
+        self.started.set()
+        await self.release.wait()
+        return await self.inner.list(prefix)
+
+
+async def test_importer_single_flight(tmp_path: Path) -> None:
+    cache = await open_cache(tmp_path)
+    storage = GateStorage(LocalStorage("nas", tmp_path / "nas"))
+    jobs = [make_job(name="j", targets=("nas",))]
+    state = StateService(cache, jobs, ZoneInfo("UTC"))
+    importer = HistoryImporter(jobs, {"nas": storage}, cache, state)  # type: ignore[dict-item]
+    assert importer.start() is True
+    await asyncio.wait_for(storage.started.wait(), 2)
+    assert importer.running is True
+    assert await importer.run() is None
+    assert importer.start() is False
+    storage.release.set()
+    async with asyncio.timeout(2):
+        while importer.running:
+            await asyncio.sleep(0.005)
+    assert importer.start() is True
+    await asyncio.sleep(0.05)
+    await cache.close()
+
+
+async def test_importer_sets_meta_and_reloads(tmp_path: Path) -> None:
+    cache = await open_cache(tmp_path)
+    jobs = [make_job(name="j", targets=("nas",))]
+    state = StateService(cache, jobs, ZoneInfo("UTC"))
+    await state.load()
+    assert state.last_history_import is None
+    importer = HistoryImporter(
+        jobs, {"nas": LocalStorage("nas", tmp_path / "nas")}, cache, state, clock=fixed_clock()
+    )
+    res = await importer.run()
+    assert res is not None
+    assert state.last_history_import == FIXED_NOW
+    assert importer.running is False
     await cache.close()
