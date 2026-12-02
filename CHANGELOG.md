@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Footer link to the GitHub repository.
 - Admin login with signed-in sessions (12h by default, in memory), login throttling and
   cross-origin POST rejection; `db-backup hash-password` command.
 - Backup downloads: `/jobs/{name}/backups` lists the backups live from the targets, each backup

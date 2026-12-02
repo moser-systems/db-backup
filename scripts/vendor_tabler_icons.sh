@@ -8,7 +8,7 @@ ICONS=(
   sun moon device-desktop language check
   circle-check clock-exclamation alert-triangle help-circle
   database server calendar-time clock cloud-upload archive file-zip history
-  player-play arrow-left filter-off download database-import
+  player-play arrow-left filter-off download database-import brand-github
 )
 
 root="$(cd "$(dirname "$0")/.." && pwd)"

@@ -223,3 +223,9 @@ async def test_status_cards_have_icons(client: httpx.AsyncClient) -> None:
     html = (await client.get("/")).text
     for name in ["circle-check", "clock-exclamation", "alert-triangle", "help-circle"]:
         assert f"icon-tabler-{name}" in html
+
+
+async def test_footer_links_to_github_repo(client: httpx.AsyncClient) -> None:
+    r = await client.get("/")
+    assert 'href="https://github.com/moser-systems/db-backup"' in r.text
+    assert 'rel="noopener noreferrer"' in r.text
