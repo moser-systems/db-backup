@@ -285,3 +285,44 @@ async def test_import_same_run_second_precision(tmp_path: Path) -> None:
     assert row.last_ok is True
     assert row.last_error is None
     await cache.close()
+
+
+def _ago(hours: int) -> datetime:
+    return T0 + timedelta(days=1) - timedelta(hours=hours)
+
+
+async def test_history_orders_by_started_at_after_multi_db_import(tmp_path: Path) -> None:
+    cache, _ = await Cache.open(tmp_path / "c.sqlite", 3)
+    await cache.import_runs("j", "crm", "t1", [hrun(_ago(h)) for h in (10, 8, 6)])
+    await cache.import_runs("j", "shop", "t1", [hrun(_ago(h)) for h in (9, 7, 5)])
+    got = await cache.history("j", 3)
+    assert [r.started_at for r in got] == [_ago(5), _ago(6), _ago(7)]
+    await cache.close()
+
+
+async def test_runs_for_newest_first_after_manual_import(tmp_path: Path) -> None:
+    cache, _ = await Cache.open(tmp_path / "c.sqlite", 10)
+    await cache.record_result(result(at=_ago(6)))
+    await cache.import_runs("j", "d", "t1", [hrun(_ago(7)), hrun(_ago(5))])
+    got = await cache.runs_for("j", "d", "t1", 10)
+    assert [r.started_at for r in got] == [_ago(5), _ago(6), _ago(7)]
+    await cache.close()
+
+
+async def test_live_trim_after_import_keeps_newest(tmp_path: Path) -> None:
+    cache, _ = await Cache.open(tmp_path / "c.sqlite", 2)
+    await cache.record_result(result(at=_ago(6)))
+    await cache.import_runs("j", "d", "t1", [hrun(_ago(7)), hrun(_ago(5))])
+    await cache.record_result(result(at=_ago(1)))
+    got = await cache.runs_for("j", "d", "t1", 10)
+    assert [r.started_at for r in got] == [_ago(1), _ago(5)]
+    await cache.close()
+
+
+async def test_latest_durations_ignores_older_imported_runs(tmp_path: Path) -> None:
+    cache, _ = await Cache.open(tmp_path / "c.sqlite", 10)
+    await cache.record_result(result(at=_ago(2), duration=10))
+    old = HistoryRun(_ago(9), _ago(9) + timedelta(seconds=99), True, 1, None)
+    await cache.import_runs("j", "d", "t1", [old])
+    assert (await cache.latest_durations())[("j", "d")] == 10
+    await cache.close()

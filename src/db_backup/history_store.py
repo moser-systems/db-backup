@@ -242,13 +242,15 @@ async def _import_target(
             database = parts[1]
             log = {"job": job.name, "target": target, "database": database}
             try:
-                runs, _ = parse_history(await read_bytes(storage, key))
+                runs, bad_entries = parse_history(await read_bytes(storage, key))
             except TimeoutError:
                 raise
             except Exception:
                 logger.warning("history import: file unreadable", extra=log)
                 result.skipped_files += 1
                 continue
+            if bad_entries:
+                logger.warning("history import: %d invalid entries skipped", bad_entries, extra=log)
             result.imported += await cache.import_runs(job.name, database, target, runs)
 
 

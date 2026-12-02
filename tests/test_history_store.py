@@ -350,3 +350,20 @@ async def test_importer_sets_meta_and_reloads(tmp_path: Path) -> None:
     assert state.last_history_import == FIXED_NOW
     assert importer.running is False
     await cache.close()
+
+
+async def test_import_logs_skipped_entries(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    root = tmp_path / "nas"
+    (root / "j" / "shop").mkdir(parents=True)
+    doc = json.loads(render_history("j", "shop", "nas", [run_at(0)], 5))
+    doc["runs"].append({"started_at": "garbage"})
+    (root / "j" / "shop" / "history.json").write_bytes(json.dumps(doc).encode())
+    cache = await open_cache(tmp_path)
+    jobs = [make_job(name="j", targets=("nas",))]
+    with caplog.at_level(logging.WARNING):
+        res = await import_history(jobs, {"nas": LocalStorage("nas", root)}, cache)
+    assert res.imported == 1
+    assert any("1 invalid entries skipped" in r.getMessage() for r in caplog.records)
+    await cache.close()

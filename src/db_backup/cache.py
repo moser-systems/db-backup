@@ -196,7 +196,7 @@ class Cache:
             await self._db.execute(
                 "DELETE FROM runs WHERE job = ? AND database = ? AND target = ? AND id NOT IN ("
                 " SELECT id FROM runs WHERE job = ? AND database = ? AND target = ?"
-                " ORDER BY id DESC LIMIT ?)",
+                " ORDER BY started_at DESC, id DESC LIMIT ?)",
                 (
                     result.job,
                     result.database,
@@ -357,7 +357,7 @@ class Cache:
     async def history(self, job: str, limit: int) -> list[RunRow]:
         async with self._db.execute(
             "SELECT job, database, target, started_at, finished_at, ok, size, error"
-            " FROM runs WHERE job = ? ORDER BY id DESC LIMIT ?",
+            " FROM runs WHERE job = ? ORDER BY started_at DESC, id DESC LIMIT ?",
             (job, limit),
         ) as cur:
             rows = await cur.fetchall()
@@ -379,7 +379,7 @@ class Cache:
         async with self._db.execute(
             "SELECT job, database, target, started_at, finished_at, ok, size, error"
             " FROM runs WHERE job = ? AND database = ? AND target = ?"
-            " ORDER BY id DESC LIMIT ?",
+            " ORDER BY started_at DESC, id DESC LIMIT ?",
             (job, database, target, limit),
         ) as cur:
             rows = await cur.fetchall()
@@ -400,7 +400,8 @@ class Cache:
     async def latest_durations(self) -> dict[tuple[str, str], float]:
         async with self._db.execute(
             "SELECT job, database, started_at, finished_at FROM runs r WHERE id = ("
-            " SELECT MAX(id) FROM runs WHERE job = r.job AND database = r.database)"
+            " SELECT id FROM runs WHERE job = r.job AND database = r.database"
+            " ORDER BY started_at DESC, id DESC LIMIT 1)"
         ) as cur:
             rows = await cur.fetchall()
         return {
