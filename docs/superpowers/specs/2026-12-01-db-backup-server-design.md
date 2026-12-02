@@ -17,6 +17,7 @@ Ziel: **ein** dauerhaft laufender Dienst, der MariaDB- und PostgreSQL-Datenbanke
 - Prometheus-Metriken, die „Backup fehlt/zu alt“ pro Job × DB × Ziel erkennbar machen.
 - Config als YAML, Credentials ausschliesslich via Env-Vars / `.env`.
 - Öffentliche, read-only Web-UI (Tabler, latest) mit Status aller Backup-Jobs + read-only JSON-API.
+  > **Überholt:** UI und API sind nicht mehr öffentlich, sondern hinter Admin-Login (UI) bzw. Session/API-Token (API); siehe [Spec 2026-12-02](2026-12-02-admin-login-download-history-design.md).
 - SQLite als flüchtiger Cache (Status + Lauf-Historie), jederzeit aus dem Storage rekonstruierbar.
 
 ## Non-Goals (v1)
@@ -24,6 +25,7 @@ Ziel: **ein** dauerhaft laufender Dienst, der MariaDB- und PostgreSQL-Datenbanke
 - Keine persistente State-DB: SQLite ist nur Cache, Storage bleibt Source of Truth.
 - Kein automatischer Restore (Restore manuell, dokumentiert im README).
 - Keine schreibenden Endpoints (kein manueller Trigger, kein Config-Management via API/UI), kein Login.
+  > **Überholt:** „kein Login“ gilt nicht mehr (Admin-Login ist Pflicht); es gibt jetzt Downloads, `POST /login`, `/logout` und `/admin/import-history` sowie `history.json` auf den Targets; siehe [Spec 2026-12-02](2026-12-02-admin-login-download-history-design.md).
 - Keine Verschlüsselung der Dumps in v1 (Kandidat für später, z. B. `age`).
 - Kein HA / Multi-Instanz-Betrieb.
 
@@ -189,6 +191,7 @@ plus `up{job="db-backup"} == 0` und `dbbackup_last_status == 0`.
 - `GET /healthz` – Liveness (Scheduler läuft)
 - OpenAPI-Docs unter `/docs`
 - Keine schreibenden Endpoints.
+  > **Überholt:** siehe [Spec 2026-12-02](2026-12-02-admin-login-download-history-design.md) (Login, Downloads, Import-Endpoint).
 
 ### Logging
 Strukturierte JSON-Logs (stdout), pro Lauf mit job/database/target/duration/size; stderr der Dump-Tools wird geloggt (ohne Secrets).

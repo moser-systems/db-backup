@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- Login is required: the web UI, downloads, `/docs` and `/openapi.json` need an admin session.
+- The new `auth` config section is mandatory (`password_hash`; generate it with
+  `db-backup hash-password`). Without a valid one the server exits with code 2.
+- `/api/v1/*` needs a session or, if `auth.api_token` is set, a Bearer token.
+- `/metrics` can be protected with the optional `auth.metrics_token`. If you set it, the
+  Prometheus scrape config needs an `authorization` block (see `deploy/prometheus/scrape.yml`).
+- Only one db-backup instance may write a given store (no canary or overlapping deployments).
+
+### Added
+
+- Admin login with signed-in sessions (12h by default, in memory), login throttling and
+  cross-origin POST rejection; `db-backup hash-password` command.
+- Backup downloads: `/jobs/{name}/backups` lists the backups live from the targets, each backup
+  can be streamed from there. Every download is audit-logged.
+- Per-target `history.json` (`<job>/<database>/history.json`) written after each run, so the run
+  history survives the loss of the cache.
+- History import: automatic when the cache starts fresh, and manually via "Load history from
+  store" in the user menu.
+
 ## [0.2.0] - 2026-12-01
 
 ### Added

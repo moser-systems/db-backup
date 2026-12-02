@@ -19,15 +19,18 @@
 
 One long-running service and one YAML file replace a cron job or Nomad batch job per database:
 db-backup discovers databases, dumps them on a cron schedule, streams the (compressed) dump to one
-or more targets (S3, local directory, FTP), applies retention, and exposes a read-only web UI, JSON
+or more targets (S3, local directory, FTP), applies retention, and exposes a web UI (behind an admin login), a JSON
 API and Prometheus metrics.
 
 - Dumps are streamed and uploaded atomically (`.partial` suffix, renamed on success); a failed
   dump never deletes older backups.
 - The backup targets are the source of truth. The status cache (SQLite) may live on ephemeral
   storage; if it is lost the server rebuilds it from the targets while backups keep running.
-- The UI and API are public and read-only: they show job/database/target names, schedules,
-  retention, times, sizes and an error category, never hosts, users, paths or secrets.
+- The UI, downloads and API sit behind an admin login (see [Authentication](#authentication));
+  only `/healthz`, `/login` and static assets are open. They show job/database/target names,
+  schedules, retention, times, sizes and an error category, never hosts, users, paths or secrets.
+- Per-target `history.json` files keep the run history in the store, so it survives the loss of
+  the cache. Only one db-backup instance may write a given store.
 
 ## Quick start
 
@@ -41,7 +44,8 @@ docker run -d --name db-backup -p 8080:8080 \
 ```
 
 Start from [`deploy/config.example.yaml`](deploy/config.example.yaml) and
-[`deploy/.env.example`](deploy/.env.example).
+[`deploy/.env.example`](deploy/.env.example). The server refuses to start without a valid admin
+password hash; generate one first (see [Authentication](#authentication)).
 
 Or try everything locally in a playground:
 
@@ -51,7 +55,8 @@ docker compose -f deploy/docker-compose.yml up --build
 ```
 
 The compose file starts MariaDB, PostgreSQL, an S3 server (SeaweedFS), an FTP server and db-backup
-with jobs that run every minute (`deploy/config.compose.yaml`). Open <http://localhost:8080>.
+with jobs that run every minute (`deploy/config.compose.yaml`). Open <http://localhost:8080> and
+log in as `admin` with the password you hashed into `DB_BACKUP_ADMIN_HASH`.
 
 Without Docker: `uv sync && DB_BACKUP_CONFIG=config.yaml uv run db-backup` (requires
 `mariadb-dump` and `pg_dump` for dumps, and `mariadb` and `psql` for database discovery, on
@@ -76,6 +81,19 @@ missing variable is a startup error. Durations use `90s`, `30m`, `2h`, `1d` (or 
 | `reconcile_interval` | `24h` | How often the targets are rescanned |
 | `history_keep` | `50` | Run history entries kept per job x database x target |
 | `timezone` | `UTC` | IANA zone used to evaluate cron schedules |
+
+### `auth` (required)
+
+| Key | Default | Description |
+|---|---|---|
+| `username` | `admin` | Login name |
+| `password_hash` | required | `scrypt:<n>:<r>:<p>:<salt>:<hash>`; generate with `db-backup hash-password` |
+| `api_token` | unset | Optional Bearer token (>= 16 characters) for `/api/v1/*` only |
+| `metrics_token` | unset | Optional (>= 16 characters). If unset, `/metrics` is open; if set, it needs `Bearer <metrics_token>` or a logged-in session |
+| `session_ttl` | `12h` | Absolute session lifetime (not extended by activity) |
+
+A missing or invalid `auth` section is a startup error (exit code 2). `deploy/.env.example` ships
+an invalid placeholder for `DB_BACKUP_ADMIN_HASH` on purpose, so you cannot run with a default.
 
 ### `defaults`
 
@@ -159,17 +177,22 @@ in `.partial`; these and foreign objects are ignored by retention and reconcile.
 
 ## Web UI and API
 
-All endpoints are read-only (other methods return 405).
+See [Authentication](#authentication) for who may call what.
 
 | Route | Description |
 |---|---|
 | `/` | Overview: counters, job x database x target table, status filter, auto-refresh |
 | `/jobs/{name}` | Schedule, targets, retention and run history |
+| `/jobs/{name}/backups` | Backups of the job, listed live from the targets (unreachable targets are marked) |
+| `/jobs/{name}/backups/{target}/{database}/{filename}` | Streams one backup (download) |
+| `/login`, `/logout` | Login form / sign out (`POST /logout`) |
+| `/admin/import-history` | `POST`: load history from the store into the cache |
 | `/api/v1/status` | Overall status and all entries |
 | `/api/v1/jobs` | Job summaries |
 | `/api/v1/jobs/{name}` | Job detail with entries and history (404 if unknown) |
 | `/healthz` | `200 {"status":"ok"}`, or 503 if the scheduler is not alive |
-| `/metrics` | Prometheus metrics |
+| `/metrics` | Prometheus metrics (optional token) |
+| `/docs`, `/openapi.json` | API documentation (session only) |
 
 The UI is available in English and German. The language comes from `?lang=en|de` (remembered
 in a cookie), otherwise from the browser's `Accept-Language`, otherwise English. A switcher
@@ -180,6 +203,87 @@ Statuses: `ok`, `overdue` (last success older than 1.5 x the expected interval, 
 succeeded), `failed`, `unknown` (nothing known yet: shown while the cache is being rebuilt, and
 during a startup grace period for entries with no success and no attempt; see below). Error categories: `auth_failed`,
 `connection_failed`, `not_found`, `dump_failed`, `upload_failed`, `timeout`, `discovery_failed`.
+
+## Authentication
+
+Access rules:
+
+| Routes | Access |
+|---|---|
+| `/healthz`, `/static/*`, `/favicon.ico`, `/login` | open |
+| `/metrics` | open, unless `auth.metrics_token` is set: then `Bearer <metrics_token>` or a session |
+| `/api/v1/*` | session or `Bearer <api_token>` |
+| everything else (UI, downloads, `/admin/import-history`, `/docs`, `/openapi.json`) | session only |
+
+Cross-origin `POST`s are rejected with 403 and websockets are rejected. Sessions live in memory,
+so a restart means logging in again. After 5 failed logins from one IP within 15 minutes, further
+attempts get 429. The session cookie is `db_backup_session` (HttpOnly, `SameSite=Strict`, `Secure`
+when served over HTTPS). Behind a reverse proxy that terminates TLS, `Secure` is only set if the
+app sees `https`: configure uvicorn's proxy headers (`forwarded_allow_ips`) so the forwarded
+scheme is trusted.
+
+**Create the password hash.** `db-backup hash-password` reads the password from stdin or the
+terminal (never as an argument, so it stays out of shell history and process lists) and prints the
+hash:
+
+```sh
+db-backup hash-password
+docker run --rm -it ghcr.io/moser-systems/db-backup db-backup hash-password
+```
+
+Put the output into the environment (unquoted in `.env`) and reference it as
+`password_hash: ${DB_BACKUP_ADMIN_HASH}`.
+
+**API token.** With `auth.api_token` set, scripts can call the API without a session:
+
+```sh
+curl -H "Authorization: Bearer $API_TOKEN" http://localhost:8080/api/v1/status
+```
+
+The API token works for `/api/v1/*` only, never for the UI or downloads.
+
+**Metrics token.** With `auth.metrics_token` set, add it to the Prometheus scrape job (the file
+contains just the token):
+
+```yaml
+scrape_configs:
+  - job_name: db-backup
+    honor_labels: true
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/db-backup-token
+    static_configs:
+      - targets: ["db-backup:8080"]
+```
+
+## Downloading backups
+
+Open a job and follow "Backups" (`/jobs/{name}/backups`). The list is read live from the targets;
+a target that cannot be reached is marked as such and does not hide the others. Each backup is
+streamed through the server from `/jobs/{name}/backups/{target}/{database}/{filename}`. Only valid
+backup keys of that job can be downloaded, and only with a session (never with the API token).
+Every download is audit-logged with `event=download`, job, database, target, `file`, size,
+`client_ip` and a result of `ok`, `aborted` or `error`.
+
+## History file
+
+After each run (and after retention, best effort, 30 s per target) db-backup writes
+`<job>/<database>/history.json` next to the backups on every target. It holds a format version and
+the newest `history_keep` runs, newest first, with error categories only. A missing file is seeded
+from the cache.
+
+**A broken, unknown-version or partially invalid history file is never overwritten.** History
+writes for that job x database x target then stop and an ERROR `history write failed: broken
+history file` is logged until you delete or repair the file.
+
+**Import.** History is loaded from the store into the cache automatically when the cache starts
+fresh (during the "Determining status" phase), and on demand with "Load history from store" in the
+user menu (`POST /admin/import-history`). Runs are deduplicated. The newest run from the store may
+set the last attempt or failure, but a newer backup file wins, so no false alarm is raised.
+
+**Single instance.** Exactly one db-backup instance may write a given store. Do not run a
+canary or rolling overlap, and do not point a second environment at the same bucket/path or
+directory; the instances would overwrite each other's `history.json` and retention.
 
 ## Metrics
 
@@ -231,13 +335,13 @@ file in this repository have not been built or run by CI yet.
 ### Nomad
 
 `deploy/db-backup.nomad.hcl` is a `service` job: config rendered by a `template` stanza, secrets
-from a Nomad variable into the environment, the cache in the allocation directory, and a service
-registration with a `/healthz` check and tags for Prometheus discovery.
+(including `DB_BACKUP_ADMIN_HASH`) from a Nomad variable into the environment, the cache in the allocation directory, and a service
+registration with a `/healthz` check and tags for Prometheus discovery. It must run as a single allocation (`count = 1`, no canary).
 
 ### Prometheus
 
 Use the scrape config in `deploy/prometheus/scrape.yml` (static target plus a Consul discovery
-variant) and load `deploy/prometheus/alerts.yml` as a rule file. The scrape job must be named
+variant; add the `authorization` block if you set `auth.metrics_token`) and load `deploy/prometheus/alerts.yml` as a rule file. The scrape job must be named
 `db-backup` (so that `DbBackupDown` matches `up{job="db-backup"}`) and **must set
 `honor_labels: true`**:
 
@@ -258,7 +362,8 @@ because `up` is created from the target labels.
 
 ## Restore
 
-List the objects in your target, download the one you need, then:
+Download the backup you need from the UI (see [Downloading backups](#downloading-backups)) or
+fetch it from your target directly, then:
 
 MariaDB (`sql.zst`; use `gzip -dc` for `sql.gz`, `cat` for `sql`). Dumps are made with
 `mariadb-dump --databases`, so they contain `CREATE DATABASE IF NOT EXISTS` and `USE` and need no

@@ -62,6 +62,14 @@ def test_nomad_job_has_admin_hash() -> None:
     text = (DEPLOY / "db-backup.nomad.hcl").read_text()
     assert "password_hash: $${DB_BACKUP_ADMIN_HASH}" in text
     assert "DB_BACKUP_ADMIN_HASH={{ .admin_hash }}" in text
+    assert "Only ONE db-backup instance may write a store" in text
+    assert "canary" in text
+
+
+def test_scrape_config_documents_bearer() -> None:
+    text = (DEPLOY / "prometheus" / "scrape.yml").read_text()
+    assert "authorization:" in text
+    assert "credentials_file" in text
 
 
 def test_scrape_config_honors_labels() -> None:

@@ -4,6 +4,12 @@
 #   (admin_hash: output of `db-backup hash-password`)
 #   nomad var put nomad/jobs/db-backup mariadb_password=... postgres_password=... \
 #       s3_access_key=... s3_secret_key=... ftp_password=... admin_hash=...
+#   Optional: api_token / metrics_token (>= 16 chars each); add them to the secrets template
+#   below as API_TOKEN / METRICS_TOKEN and uncomment the matching lines under `auth:`.
+#
+# Only ONE db-backup instance may write a store (one bucket/path/directory): no canary,
+# no rolling overlap (old and new allocation running together), no second environment on the
+# same bucket/path. Keep `count = 1` and do not add an `update { canary = ... }` block.
 job "db-backup" {
   datacenters = ["dc1"]
   type        = "service"

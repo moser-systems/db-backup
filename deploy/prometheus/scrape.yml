@@ -11,6 +11,11 @@ scrape_configs:
   - job_name: db-backup
     honor_labels: true
     metrics_path: /metrics
+    # If auth.metrics_token is set in the db-backup config, /metrics needs a Bearer token
+    # (the file contains the token only). Uncomment and mount the file into Prometheus:
+    # authorization:
+    #   type: Bearer
+    #   credentials_file: /etc/prometheus/db-backup-token
     static_configs:
       - targets: ["db-backup:8080"]
 
@@ -19,6 +24,7 @@ scrape_configs:
 #  - job_name: db-backup
 #    honor_labels: true
 #    metrics_path: /metrics
+#    authorization: { type: Bearer, credentials_file: /etc/prometheus/db-backup-token }
 #    consul_sd_configs:
 #      - server: "consul.service.consul:8500"
 #        services: ["db-backup"]
