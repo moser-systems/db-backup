@@ -9,6 +9,8 @@ from typing import Any
 import pytest
 import yaml
 
+from tests.auth_helpers import AUTH
+
 MINIMAL_YAML = """
 targets:
   local1:
@@ -25,7 +27,7 @@ jobs:
     server: db1
     databases: "*"
     targets: [local1]
-"""
+""" + yaml.safe_dump({"auth": AUTH})
 
 TWO_SERVERS_YAML = """
 targets:
@@ -48,7 +50,7 @@ jobs:
     server: a
     databases: "*"
     targets: [local1]
-"""
+""" + yaml.safe_dump({"auth": AUTH})
 
 Mutation = Callable[[dict[str, Any]], None]
 

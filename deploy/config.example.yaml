@@ -8,6 +8,13 @@ server:
   reconcile_interval: 24h
   history_keep: 50
 
+auth:
+  username: admin
+  password_hash: ${DB_BACKUP_ADMIN_HASH} # generate with: db-backup hash-password
+  session_ttl: 12h
+  # api_token: ${API_TOKEN}         # >= 16 chars; Bearer token for /api/v1/*
+  # metrics_token: ${METRICS_TOKEN} # >= 16 chars; if set, /metrics requires it
+
 defaults:
   schedule: "0 2 * * *"
   compression: zstd

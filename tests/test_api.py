@@ -12,6 +12,7 @@ from db_backup.app import create_app
 from db_backup.config import AppConfig
 from db_backup.state import StateService
 from db_backup.status import ErrorCategory
+from tests.auth_helpers import AUTH
 from tests.fakes import FakeDumper
 from tests.test_state import result
 
@@ -34,6 +35,7 @@ SECRETS = {
 def make_config(tmp_path: Path) -> AppConfig:
     return AppConfig.model_validate(
         {
+            "auth": AUTH,
             "server": {"cache_path": str(tmp_path / "cache" / "state.sqlite"), "history_keep": 5},
             "targets": {
                 "nas": {"type": "local", "path": str(tmp_path / "local-secret-path-stu")},

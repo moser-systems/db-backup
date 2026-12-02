@@ -1,12 +1,15 @@
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from db_backup.config import ConfigError, Settings, load_config, parse_duration
+from tests.auth_helpers import API_TOKEN, METRICS_TOKEN, TEST_HASH
 from tests.conftest import (
     MINIMAL_YAML,
     TWO_SERVERS_YAML,
+    Mutation,
     bad_cron,
     bad_job_name,
     duplicate_job,
@@ -153,3 +156,54 @@ def test_empty_explicit_database_list_rejected(tmp_path: Path) -> None:
     text = MINIMAL_YAML.replace('databases: "*"', "databases: []")
     with pytest.raises(ConfigError, match="databases"):
         load_config(write(tmp_path, text), env={"PW": "x"})
+
+
+def _auth(**changes: object) -> Mutation:
+    def mutate(d: dict[str, Any]) -> None:
+        d["auth"].update(changes)
+
+    return mutate
+
+
+def _drop_auth(d: dict[str, Any]) -> None:
+    del d["auth"]
+
+
+def _env() -> dict[str, str]:
+    return {"PW": "x"}
+
+
+def test_auth_required(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="auth"):
+        load_config(write_mutated(tmp_path, _drop_auth), env=_env())
+
+
+def test_auth_invalid_hash(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="hash-password"):
+        load_config(write_mutated(tmp_path, _auth(password_hash="change-me")), env=_env())
+
+
+def test_auth_short_token_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="api_token"):
+        load_config(write_mutated(tmp_path, _auth(api_token="short")), env=_env())
+    with pytest.raises(ConfigError, match="metrics_token"):
+        load_config(write_mutated(tmp_path, _auth(metrics_token="short")), env=_env())
+
+
+def test_auth_defaults(tmp_path: Path) -> None:
+    def mutate(d: dict[str, Any]) -> None:
+        d["auth"] = {"password_hash": TEST_HASH}
+
+    cfg = load_config(write_mutated(tmp_path, mutate), env=_env())
+    assert cfg.auth.username == "admin"
+    assert cfg.auth.session_ttl == timedelta(hours=12)
+    assert cfg.auth.api_token is None and cfg.auth.metrics_token is None
+
+
+def test_auth_secrets_not_in_repr(tmp_path: Path) -> None:
+    cfg = load_config(write(tmp_path, MINIMAL_YAML), env=_env())
+    assert cfg.auth.api_token is not None
+    assert cfg.auth.api_token.get_secret_value() == API_TOKEN
+    shown = repr(cfg) + str(cfg)
+    for secret in (TEST_HASH, API_TOKEN, METRICS_TOKEN):
+        assert secret not in shown

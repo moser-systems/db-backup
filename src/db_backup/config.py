@@ -26,6 +26,8 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from db_backup.auth import check_hash_format
+
 DEFAULT_SCHEDULE = "0 2 * * *"
 JOB_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]*$")
 _ENV_RE = re.compile(r"\$\{([A-Z0-9_]+)\}")
@@ -113,6 +115,27 @@ class ServerSettings(_Model):
             ZoneInfo(v)
         except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
             raise ValueError(f"invalid timezone: {v!r}") from exc
+        return v
+
+
+class AuthSettings(_Model):
+    username: str = Field(default="admin", min_length=1)
+    password_hash: SecretStr
+    api_token: SecretStr | None = None
+    metrics_token: SecretStr | None = None
+    session_ttl: Duration = timedelta(hours=12)
+
+    @field_validator("password_hash")
+    @classmethod
+    def _hash(cls, v: SecretStr) -> SecretStr:
+        check_hash_format(v.get_secret_value())
+        return v
+
+    @field_validator("api_token", "metrics_token")
+    @classmethod
+    def _token(cls, v: SecretStr | None) -> SecretStr | None:
+        if v is not None and len(v.get_secret_value()) < 16:
+            raise ValueError("token must be at least 16 characters")
         return v
 
 
@@ -208,6 +231,7 @@ class Job:
 
 class AppConfig(_Model):
     server: ServerSettings = Field(default_factory=ServerSettings)
+    auth: AuthSettings
     defaults: Defaults = Field(default_factory=Defaults)
     targets: dict[str, TargetConfig] = Field(default_factory=dict)
     servers: dict[str, DbServer] = Field(default_factory=dict)

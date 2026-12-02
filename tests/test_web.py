@@ -12,6 +12,7 @@ from db_backup.config import AppConfig
 from db_backup.state import StateService
 from db_backup.web import TEMPLATES_DIR, filesize, icon
 from tests import test_api
+from tests.auth_helpers import AUTH
 from tests.test_state import result
 
 # Reuse the API test fixtures (seeded app + client).
@@ -88,6 +89,7 @@ async def test_tenant_controlled_names_are_html_escaped(tmp_path: Path) -> None:
     evil = "<script>alert(1)</script>"
     cfg = AppConfig.model_validate(
         {
+            "auth": AUTH,
             "server": {"cache_path": str(tmp_path / "state.sqlite")},
             "targets": {"nas": {"type": "local", "path": str(tmp_path / "nas")}},
             "servers": {"db1": {"type": "mariadb", "host": "h", "user": "u", "password": "p"}},

@@ -4,16 +4,35 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 import yaml
 from dotenv import dotenv_values
 
-from db_backup.config import load_config
+from db_backup.config import ConfigError, load_config
+from tests.auth_helpers import TEST_HASH
 
 DEPLOY = Path(__file__).resolve().parent.parent / "deploy"
 
 
-def test_example_config_loads_with_env_example() -> None:
+def _env() -> dict[str, str]:
     env = {k: v for k, v in dotenv_values(DEPLOY / ".env.example").items() if v is not None}
+    env["DB_BACKUP_ADMIN_HASH"] = TEST_HASH
+    return env
+
+
+def test_env_example_hash_placeholder_is_rejected() -> None:
+    env = _env()
+    env["DB_BACKUP_ADMIN_HASH"] = (
+        dotenv_values(DEPLOY / ".env.example")["DB_BACKUP_ADMIN_HASH"] or ""
+    )
+    assert env["DB_BACKUP_ADMIN_HASH"] == "change-me-run-db-backup-hash-password"
+    for name in ("config.example.yaml", "config.compose.yaml"):
+        with pytest.raises(ConfigError, match="hash-password"):
+            load_config(DEPLOY / name, env)
+
+
+def test_example_config_loads_with_env_example() -> None:
+    env = _env()
     cfg = load_config(DEPLOY / "config.example.yaml", env)
     assert cfg.jobs
     assert cfg.resolved_jobs()
@@ -35,7 +54,7 @@ def test_deploy_files_exist() -> None:
 
 
 def test_compose_config_loads() -> None:
-    env = {k: v for k, v in dotenv_values(DEPLOY / ".env.example").items() if v is not None}
+    env = _env()
     assert load_config(DEPLOY / "config.compose.yaml", env).resolved_jobs()
 
 

@@ -18,6 +18,7 @@ from db_backup.config import AppConfig, LocalTarget
 from db_backup.naming import backup_key
 from db_backup.storage.base import Storage, StoredObject
 from db_backup.storage.local import LocalStorage
+from tests.auth_helpers import AUTH, TEST_HASH
 from tests.fakes import FailingStorage, FakeDumper
 
 POLL_TIMEOUT = 10.0
@@ -26,6 +27,7 @@ POLL_TIMEOUT = 10.0
 def config(tmp_path: Path, **server: Any) -> AppConfig:
     return AppConfig.model_validate(
         {
+            "auth": AUTH,
             "server": {"cache_path": str(tmp_path / "cache" / "state.sqlite"), **server},
             "targets": {"nas": {"type": "local", "path": str(tmp_path / "nas")}},
             "servers": {"db1": {"type": "mariadb", "host": "h", "user": "u", "password": "p"}},
@@ -263,6 +265,7 @@ def test_main_runs_uvicorn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     path.write_text(
         "server:\n  listen: '127.0.0.1:9123'\n"
         f"  cache_path: {tmp_path / 'state.sqlite'}\n"
+        f"auth:\n  password_hash: '{TEST_HASH}'\n"
         "targets:\n  nas: {type: local, path: /x}\n"
         "servers:\n  db1: {type: mariadb, host: h, user: u, password: p}\n"
         "jobs:\n  - {name: j, server: db1, databases: '*', targets: [nas]}\n"

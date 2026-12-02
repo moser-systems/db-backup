@@ -4,6 +4,10 @@ server:
   reconcile_interval: 1m
   cache_path: /var/cache/db-backup/state.sqlite
 
+auth:
+  username: admin
+  password_hash: ${DB_BACKUP_ADMIN_HASH}
+
 defaults:
   schedule: "* * * * *"
   retention:
