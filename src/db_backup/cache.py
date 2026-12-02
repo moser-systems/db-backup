@@ -399,9 +399,10 @@ class Cache:
 
     async def latest_durations(self) -> dict[tuple[str, str], float]:
         async with self._db.execute(
-            "SELECT job, database, started_at, finished_at FROM runs r WHERE id = ("
-            " SELECT id FROM runs WHERE job = r.job AND database = r.database"
-            " ORDER BY started_at DESC, id DESC LIMIT 1)"
+            "SELECT job, database, started_at, finished_at FROM ("
+            " SELECT job, database, started_at, finished_at, ROW_NUMBER() OVER ("
+            "  PARTITION BY job, database ORDER BY started_at DESC, id DESC) AS rn"
+            " FROM runs) WHERE rn = 1"
         ) as cur:
             rows = await cur.fetchall()
         return {

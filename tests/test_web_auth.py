@@ -129,3 +129,26 @@ async def test_logout(app: FastAPI, anon: httpx.AsyncClient) -> None:
     assert not app.state.sessions.valid(sid)
     anon.cookies.set(SESSION_COOKIE, sid)
     assert (await anon.get("/")).status_code == 303
+
+
+@pytest.mark.parametrize("username", [TEST_USER, "someone-else"])
+async def test_password_verified_off_the_event_loop(
+    anon: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, username: str
+) -> None:
+    import threading
+
+    import db_backup.web_auth as web_auth
+
+    real = web_auth.verify_password
+    threads: list[threading.Thread] = []
+
+    def spy(password: str, encoded: str) -> bool:
+        threads.append(threading.current_thread())
+        return real(password, encoded)
+
+    monkeypatch.setattr(web_auth, "verify_password", spy)
+    r = await anon.post("/login", data={"username": username, "password": TEST_PASSWORD})
+    assert r.status_code == (303 if username == TEST_USER else 401)
+    # Always verified (no username timing oracle), and never on the loop's thread.
+    assert len(threads) == 1
+    assert threads[0] is not threading.main_thread()

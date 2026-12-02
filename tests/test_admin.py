@@ -54,6 +54,17 @@ async def test_import_already_running(app: FastAPI, client: httpx.AsyncClient) -
     assert "läuft bereits" in de.text
 
 
+async def test_import_notice_close_is_focusable_button(client: httpx.AsyncClient) -> None:
+    page = (await client.get("/?import=started")).text
+    assert '<a class="btn-close"' not in page
+    assert (
+        '<button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close">'
+        in page
+    )
+    de = (await client.get("/?import=started&lang=de")).text
+    assert 'aria-label="Schliessen"' in de
+
+
 async def test_unknown_import_value_ignored(client: httpx.AsyncClient) -> None:
     r = await client.get("/?import=bogus&status=failed")
     assert r.status_code == 200

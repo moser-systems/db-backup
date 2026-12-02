@@ -100,6 +100,13 @@ async def test_backups_page_lists_per_database(
         assert hidden not in html
 
 
+async def test_backups_page_does_not_auto_refresh(client: httpx.AsyncClient) -> None:
+    # Each load lists every target live; no 60 s meta refresh.
+    r = await client.get("/jobs/j/backups")
+    assert r.status_code == 200
+    assert 'http-equiv="refresh"' not in r.text
+
+
 async def test_backups_page_unknown_job(client: httpx.AsyncClient) -> None:
     assert (await client.get("/jobs/nope/backups")).status_code == 404
 

@@ -10,7 +10,7 @@
 {% if import_notice %}
 <div class="alert alert-{{ 'info' if import_notice == 'started' else 'warning' }} alert-dismissible" role="alert">
   {{ t("index.import_started" if import_notice == "started" else "index.import_already") }}
-  <a class="btn-close" data-bs-dismiss="alert" aria-label="close"></a>
+  <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="{{ t("common.close") }}"></button>
 </div>
 {% endif %}
 {% if last_import %}
