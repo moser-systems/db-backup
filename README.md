@@ -153,7 +153,8 @@ cannot run with a default.
 System databases are always excluded: `information_schema`, `performance_schema`, `mysql`, `sys`,
 `template0`, `template1`. Database names that start with `-` or contain `/`, NUL or a
 newline (and `.`/`..`) are never passed to the dump tools; they are reported as `dump_failed`. A scheduled run is skipped if the previous run of the same job is still
-going; missed runs are not caught up.
+going; missed runs are not caught up. The job page has a "Run backup now" button that starts the whole job
+immediately (same concurrency limit; refused while the job is already running).
 
 With `databases: "*"`, a database that is dropped from the server keeps its status entry (fed by
 the backups still in the target) and therefore keeps alerting as `overdue` once its last backup is
@@ -193,6 +194,7 @@ See [Authentication](#authentication) for who may call what.
 | `/jobs/{name}/backups/{target}/{database}/{filename}` | Streams one backup (download) |
 | `/login`, `/logout` | Login form / sign out (`POST /logout`) |
 | `/admin/import-history` | `POST`: load history from the store into the cache |
+| `/jobs/{name}/run` | `POST`: run the job now ("Run backup now" on the job page) |
 | `/api/v1/status` | Overall status and all entries |
 | `/api/v1/jobs` | Job summaries |
 | `/api/v1/jobs/{name}` | Job detail with entries and history (404 if unknown) |
@@ -219,7 +221,7 @@ Access rules:
 | `/healthz`, `/static/*`, `/favicon.ico`, `/login` | open |
 | `/metrics` | open, unless `auth.metrics_token` is set: then `Bearer <metrics_token>` or a session |
 | `/api/v1/*` | session or `Bearer <api_token>` |
-| everything else (UI, downloads, `/admin/import-history`, `/docs`, `/openapi.json`) | session only |
+| everything else (UI, downloads, `/admin/import-history`, `/jobs/{name}/run`, `/docs`, `/openapi.json`) | session only |
 
 Cross-origin `POST`s are rejected with 403 and websockets are rejected. Sessions live in memory,
 so a restart means logging in again. After 5 failed logins from one IP within 15 minutes, further

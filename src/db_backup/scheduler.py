@@ -5,6 +5,7 @@ import functools
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from db_backup.config import Job
@@ -15,6 +16,8 @@ logger = logging.getLogger(__name__)
 
 _MAX_ADVANCE = 10
 _ERROR_BACKOFF = 60.0
+
+TriggerResult = Literal["started", "running", "unknown", "unavailable"]
 
 
 class Scheduler:
@@ -110,12 +113,32 @@ class Scheduler:
                     logger.warning("job %s still running; skipping scheduled run", job.name)
                     self._on_skip(job.name)
                     continue
-                task = asyncio.create_task(self._run_job(job), name=f"job:{job.name}")
-                self._job_tasks[job.name] = task
-                task.add_done_callback(functools.partial(self._finished, job.name))
+                self._spawn(job)
             except Exception:
                 logger.exception("scheduler loop for job %s failed; retrying", job.name)
                 await self._sleep(_ERROR_BACKOFF)
+
+    def trigger(self, name: str) -> TriggerResult:
+        """Run ``name`` now, outside its schedule, through the same path as a scheduled run.
+
+        Shares the concurrency limit and the overlap rule: a job that is already running
+        (or queued) is not started twice, and its next scheduled fire is skipped while the
+        manual run is still going. The schedule itself is not shifted.
+        """
+        if not self._started:
+            return "unavailable"
+        job = next((j for j in self._jobs if j.name == name), None)
+        if job is None:
+            return "unknown"
+        if name in self._job_tasks:
+            return "running"
+        self._spawn(job)
+        return "started"
+
+    def _spawn(self, job: Job) -> None:
+        task = asyncio.create_task(self._run_job(job), name=f"job:{job.name}")
+        self._job_tasks[job.name] = task
+        task.add_done_callback(functools.partial(self._finished, job.name))
 
     def _finished(self, name: str, task: asyncio.Task[None]) -> None:
         if self._job_tasks.get(name) is task:

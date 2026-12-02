@@ -34,7 +34,9 @@ Admin-Login.
 
 - Mehrere Benutzer, Rollen, SSO/OIDC. Es gibt genau einen Admin.
 - Persistente Sessions: Nach einem Neustart muss man sich neu einloggen.
-- Restore über das UI, Löschen von Backups über das UI, manueller Job-Trigger.
+- Restore über das UI, Löschen von Backups über das UI.
+- ~~Manueller Job-Trigger~~ — überholt: "Backup jetzt starten" auf der Job-Seite (`POST /jobs/{name}/run`)
+  startet den ganzen Job über den Scheduler (gleiches Concurrency-Limit, kein Doppelstart).
 - Fehler auf Job-Ebene (`discovery_failed`, Setup-Fehler) im Historie-File. Sie treten beim
   nächsten Lauf erneut auf.
 - Import von Historie-Files von Jobs oder Zielen, die nicht (mehr) konfiguriert sind.

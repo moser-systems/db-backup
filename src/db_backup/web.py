@@ -37,6 +37,7 @@ _SORT_ORDER = {Status.FAILED: 0, Status.OVERDUE: 1, Status.UNKNOWN: 2, Status.OK
 _UNITS = ("B", "KiB", "MiB", "GiB", "TiB", "PiB")
 
 _IMPORT_NOTICES = {"started", "running"}  # other ?import= values are ignored
+_RUN_NOTICES = {"started", "running", "unavailable"}  # other ?run= values are ignored
 
 router = APIRouter()
 
@@ -168,7 +169,7 @@ async def index(
 
 
 @router.get("/jobs/{name}", response_class=HTMLResponse)
-async def job_page(name: str, request: Request) -> HTMLResponse:
+async def job_page(name: str, request: Request, run: str | None = None) -> HTMLResponse:
     state: StateService = request.app.state.state
     job = next((j for j in state.jobs if j.name == name), None)
     now = state.clock()
@@ -182,4 +183,5 @@ async def job_page(name: str, request: Request) -> HTMLResponse:
     detail = JobDetail(
         **summary.model_dump(), entries=_sorted(entries), history=[RunOut.of(r) for r in history]
     )
-    return _render(request, "job.html", _context(request, now, job=detail))
+    notice = run if run in _RUN_NOTICES else None
+    return _render(request, "job.html", _context(request, now, job=detail, run_notice=notice))

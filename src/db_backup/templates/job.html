@@ -2,10 +2,19 @@
 {% from "_entries.html" import entries_table, badge %}
 {% block title %}{{ job.name }} – {{ t("app.title") }}{% endblock %}
 {% block content %}
+{% if run_notice %}
+<div class="alert alert-{{ 'info' if run_notice == 'started' else 'warning' }} alert-dismissible" role="alert">
+  {{ t("job.run_" ~ run_notice) }}
+  <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="{{ t("common.close") }}"></button>
+</div>
+{% endif %}
 <div class="card mb-3">
   <div class="card-header">
     <h3 class="card-title"><a href="/" class="me-2 text-secondary" title="{{ t('nav.overview') }}">{{ icon("arrow-left") }}</a>{{ icon("database", "me-1") }}{{ job.name }}</h3>
     <div class="card-actions">
+      <form method="post" action="/jobs/{{ job.name | urlencode }}/run" class="d-inline">
+        <button type="submit" class="btn btn-sm btn-primary me-1"{% if job.running %} disabled{% endif %}>{{ icon("player-play", "me-1") }}{{ t("job.run_now") }}</button>
+      </form>
       <a class="btn btn-sm btn-outline-primary" href="/jobs/{{ job.name | urlencode }}/backups">{{ icon("archive", "me-1") }}{{ t("backups.link") }}</a>
       {% if job.running %}<span class="badge bg-blue text-blue-fg ms-2">{{ icon("player-play") }}{{ t("job.running") }}</span>{% endif %}
     </div>

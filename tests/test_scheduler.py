@@ -377,3 +377,120 @@ async def test_no_jobs_is_alive_after_start() -> None:
     assert s.is_alive()
     await s.stop()
     assert not s.is_alive()
+
+
+def _manual_scheduler(
+    run: Any, *, max_concurrent: int = 2, jobs: list[str] | None = None
+) -> Scheduler:
+    # A far-away schedule so only manual triggers run during the test.
+    names = jobs or ["j"]
+    return Scheduler(
+        [mkjob(n, "0 0 1 1 *") for n in names],
+        run,
+        tz=ZURICH,
+        max_concurrent=max_concurrent,
+        on_skip=lambda name: None,
+    )
+
+
+async def test_trigger_runs_job_now() -> None:
+    ran: list[str] = []
+
+    async def run(job: Job) -> None:
+        ran.append(job.name)
+
+    s = _manual_scheduler(run)
+    s.start()
+    try:
+        assert s.trigger("j") == "started"
+        await settle()
+        assert ran == ["j"]
+        assert s.running() == frozenset()
+    finally:
+        await s.stop()
+
+
+async def test_trigger_while_running_is_refused() -> None:
+    gate = asyncio.Event()
+    ran: list[str] = []
+
+    async def run(job: Job) -> None:
+        ran.append(job.name)
+        await gate.wait()
+
+    s = _manual_scheduler(run)
+    s.start()
+    try:
+        assert s.trigger("j") == "started"
+        await settle()
+        assert s.running() == frozenset({"j"})
+        assert s.trigger("j") == "running"
+        gate.set()
+        await settle()
+        assert ran == ["j"]
+    finally:
+        await s.stop()
+
+
+async def test_trigger_unknown_job() -> None:
+    async def run(job: Job) -> None:
+        pass
+
+    s = _manual_scheduler(run)
+    s.start()
+    try:
+        assert s.trigger("nope") == "unknown"
+    finally:
+        await s.stop()
+
+
+async def test_trigger_respects_concurrency_limit() -> None:
+    gate = asyncio.Event()
+    active: list[str] = []
+    peak = 0
+
+    async def run(job: Job) -> None:
+        nonlocal peak
+        active.append(job.name)
+        peak = max(peak, len(active))
+        await gate.wait()
+        active.remove(job.name)
+
+    s = _manual_scheduler(run, max_concurrent=1, jobs=["a", "b"])
+    s.start()
+    try:
+        assert s.trigger("a") == "started"
+        assert s.trigger("b") == "started"
+        await settle()
+        assert peak == 1 and s.running() == frozenset({"a", "b"})  # b queued
+        gate.set()
+        await settle(50)
+        assert peak == 1 and s.running() == frozenset()
+    finally:
+        await s.stop()
+
+
+async def test_trigger_before_start_is_refused() -> None:
+    async def run(job: Job) -> None:
+        pass
+
+    s = _manual_scheduler(run)
+    assert s.trigger("j") == "unavailable"
+
+
+async def test_stop_cancels_triggered_run() -> None:
+    cancelled = asyncio.Event()
+
+    async def run(job: Job) -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    s = _manual_scheduler(run)
+    s.start()
+    s.trigger("j")
+    await settle()
+    await s.stop()
+    assert cancelled.is_set()

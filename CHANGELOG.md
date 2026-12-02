@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- "Run backup now" button on the job page (`POST /jobs/{name}/run`, session only): runs the whole
+  job immediately through the scheduler, sharing `max_concurrent_jobs` and the overlap rule (a job
+  that is already running is not started twice; its next scheduled fire is skipped while the manual
+  run lasts). Each request is logged (`event=manual_run`).
+
 ### Changed
 
 - The backups page (`/jobs/{name}/backups`) is paginated: 20 databases per page (`?page=N`).
