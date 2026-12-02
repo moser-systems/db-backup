@@ -99,7 +99,8 @@ auth:
 - `auth` ist **Pflicht**. Ohne `auth.password_hash` startet der Server nicht (Exit-Code 2 wie bei
   anderen Config-Fehlern), damit niemand aus Versehen ein offenes UI mit Download betreibt.
 - **Passwort-Hash:** `scrypt` aus der Standardbibliothek (`hashlib.scrypt`), keine neue
-  Abhängigkeit. Format `scrypt$<n>$<r>$<p>$<salt-b64>$<hash-b64>`. Erzeugen mit dem neuen
+  Abhängigkeit. Format `scrypt:<n>:<r>:<p>:<salt>:<hash>` (Salt und Hash base64url ohne Padding;
+  `:` statt `$`, weil docker compose `$` in `.env`-Dateien als Variable interpretiert). Erzeugen mit dem neuen
   Unterbefehl `db-backup hash-password`, der das Passwort ohne Echo von stdin liest
   (`getpass`) und nie als Argument entgegennimmt. Ungültiges Hash-Format ist ein Config-Fehler.
 - Tokens werden mit `hmac.compare_digest` verglichen, das Passwort über den scrypt-Vergleich.
@@ -266,7 +267,8 @@ Bucket/Pfad.
 3. `state` ergänzen: Für Job × DB × Ziel wird der neueste importierte Lauf als
    `last_attempt_at` / `last_ok` / `last_error` übernommen, **nur wenn** `last_attempt_at` im
    Cache leer oder älter ist. **Ausnahme gegen Falsch-Alarme:** Ist das vom Reconcile gefundene
-   `last_success_at` gleich oder neuer als dieser Lauf (z. B. weil das Schreiben der Historie
+   `last_success_at` gleich oder neuer als der Start dieses Laufs, auf die Sekunde gekürzt (der
+   Reconcile kennt nur die Sekunde aus dem Dateinamen), (z. B. weil das Schreiben der Historie
    nach einem erfolgreichen Backup scheiterte), gilt der letzte Versuch als erfolgreich:
    `last_attempt_at = last_success_at`, `last_ok = 1`, `last_error = NULL`. (Mein Call, nach
    Builder-Review.) `last_success_at` und `last_size` setzt weiterhin der Reconcile
