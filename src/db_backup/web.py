@@ -13,7 +13,7 @@ from typing import Any
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
@@ -35,6 +35,8 @@ ICONS_DIR = STATIC_DIR / "tabler-icons"
 
 _SORT_ORDER = {Status.FAILED: 0, Status.OVERDUE: 1, Status.UNKNOWN: 2, Status.OK: 3}
 _UNITS = ("B", "KiB", "MiB", "GiB", "TiB", "PiB")
+
+_IMPORT_NOTICES = {"started", "running"}  # other ?import= values are ignored
 
 router = APIRouter()
 
@@ -111,6 +113,7 @@ def _context(request: Request, now: datetime, **extra: Any) -> dict[str, Any]:
         "user": config.auth.username if signed_in else None,
         "version": __version__,
         "now": now,
+        "importing": bool(getattr(getattr(request.app.state, "importer", None), "running", False)),
         "nav": "overview",  # every UI page belongs to the overview menu entry
         "lang": tr.lang,
         "langs": LANGS,
@@ -143,7 +146,11 @@ async def favicon() -> RedirectResponse:
 
 
 @router.get("/", response_class=HTMLResponse)
-async def index(request: Request, status: str | None = None) -> HTMLResponse:
+async def index(
+    request: Request,
+    status: str | None = None,
+    import_: str | None = Query(default=None, alias="import"),
+) -> HTMLResponse:
     state: StateService = request.app.state.state
     snap = status_response(state.snapshot(state.clock()))
     wanted = next((s for s in Status if s.value == status), None)
@@ -154,6 +161,8 @@ async def index(request: Request, status: str | None = None) -> HTMLResponse:
         snap=snap,
         entries=_sorted(entries),
         active=wanted.value if wanted else None,
+        last_import=state.last_history_import,
+        import_notice=import_ if import_ in _IMPORT_NOTICES else None,
     )
     return _render(request, "index.html", ctx)
 

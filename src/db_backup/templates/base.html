@@ -61,6 +61,9 @@
           </a>
           <div class="dropdown-menu dropdown-menu-end dropdown-menu-arrow">
             <h6 class="dropdown-header">{{ user }}</h6>
+            <form method="post" action="/admin/import-history" class="m-0">
+              <button type="submit" class="dropdown-item">{{ icon("database-import", "dropdown-item-icon") }}{{ t("nav.import_history") }}</button>
+            </form>
             <form method="post" action="/logout" class="m-0">
               <button type="submit" class="dropdown-item">{{ icon("logout", "dropdown-item-icon") }}{{ t("nav.logout") }}</button>
             </form>

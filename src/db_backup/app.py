@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from db_backup import __version__
 from db_backup.access import AccessMiddleware
+from db_backup.admin import router as admin_router
 from db_backup.api import router as api_router
 from db_backup.auth import LoginThrottle, SessionStore
 from db_backup.cache import Cache
@@ -166,6 +167,7 @@ def create_app(
     app.include_router(web_router)
     app.include_router(downloads_router)
     app.include_router(web_auth_router)
+    app.include_router(admin_router)
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     # Set here, not in the lifespan: usable before startup (tests, middleware).
     app.state.sessions = SessionStore(config.auth.session_ttl)
