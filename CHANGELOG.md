@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The backups page (`/jobs/{name}/backups`) is paginated: 20 databases per page (`?page=N`).
+
 ## [0.4.0] - 2026-12-02
 
 ### Added

@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 audit = logging.getLogger("db_backup.downloads")
 
 LIST_TIMEOUT = 30.0
+PAGE_SIZE = 20  # databases per backups page
 _PLAIN_NAME = re.compile(r"[A-Za-z0-9._-]+")
 
 
@@ -96,10 +97,33 @@ async def backups_page(name: str, request: Request) -> HTMLResponse:
     if job is None:
         return _render(request, "404.html", _context(request, now), status_code=404)
     grouped, unreachable = await collect_backups(job, request.app.state.storages)
+    total = len(grouped)
+    pages = max(1, -(-total // PAGE_SIZE))
+    page = min(_page_number(request.query_params.get("page")), pages)
+    start = (page - 1) * PAGE_SIZE
+    shown = dict(list(grouped.items())[start : start + PAGE_SIZE])
     ctx = _context(
-        request, now, job=job, targets=list(job.targets), backups=grouped, unreachable=unreachable
+        request,
+        now,
+        job=job,
+        targets=list(job.targets),
+        backups=shown,
+        unreachable=unreachable,
+        page=page,
+        pages=pages,
+        first=start + 1,
+        last=start + len(shown),
+        total=total,
     )
     return _render(request, "backups.html", ctx)
+
+
+def _page_number(value: str | None) -> int:
+    """``?page=`` as a positive int; anything else is page 1."""
+    try:
+        return max(1, int(value or "1"))
+    except ValueError:
+        return 1
 
 
 def _unsafe_segment(value: str) -> bool:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,7 @@ from fastapi import FastAPI
 from db_backup.access import SESSION_COOKIE
 from db_backup.app import create_app
 from db_backup.config import AppConfig
+from db_backup.downloads import PAGE_SIZE
 from db_backup.storage import LocalStorage, Storage, StorageError
 from tests.auth_helpers import API_TOKEN, AUTH
 from tests.fakes import FailingListStorage, FailingStorage
@@ -387,3 +389,60 @@ async def test_download_close_error_does_not_abort(
     audit = [x for x in caplog.records if x.getMessage() == "download"]
     assert [x.result for x in audit] == ["ok"]  # type: ignore[attr-defined]
     assert "secret.example" not in caplog.text
+
+
+def _put_databases(root: Path, count: int) -> list[str]:
+    names = [f"db{i:03d}" for i in range(count)]
+    for name in names:
+        put(root, f"{name}/{name}-20261201T020000Z.sql.gz")
+    return names
+
+
+def _db_cards(html: str) -> list[str]:
+    return re.findall(r'data-database="([^"]+)"', html)
+
+
+async def test_backups_page_paginates_databases(
+    client: httpx.AsyncClient, roots: dict[str, Path]
+) -> None:
+    names = _put_databases(roots["a"], 45)
+    first = await client.get("/jobs/j/backups")
+    assert _db_cards(first.text) == names[:PAGE_SIZE]
+    assert 'href="?page=2"' in first.text
+    assert 'aria-current="page"' in first.text
+    second = await client.get("/jobs/j/backups?page=2")
+    assert _db_cards(second.text) == names[PAGE_SIZE : 2 * PAGE_SIZE]
+    assert 'href="?page=1"' in second.text and 'href="?page=3"' in second.text
+    last = await client.get("/jobs/j/backups?page=3")
+    assert _db_cards(last.text) == names[2 * PAGE_SIZE :]
+    assert "41–45" in last.text and "45" in last.text
+
+
+@pytest.mark.parametrize(
+    ("page", "expected"), [("0", 1), ("-3", 1), ("abc", 1), ("", 1), ("99", 3)]
+)
+async def test_backups_page_clamps_invalid_page(
+    client: httpx.AsyncClient, roots: dict[str, Path], page: str, expected: int
+) -> None:
+    names = _put_databases(roots["a"], 45)
+    r = await client.get(f"/jobs/j/backups?page={page}")
+    assert r.status_code == 200
+    start = (expected - 1) * PAGE_SIZE
+    assert _db_cards(r.text) == names[start : start + PAGE_SIZE]
+
+
+async def test_backups_page_single_page_has_no_pagination(
+    client: httpx.AsyncClient, roots: dict[str, Path]
+) -> None:
+    _put_databases(roots["a"], 3)
+    r = await client.get("/jobs/j/backups")
+    assert len(_db_cards(r.text)) == 3
+    assert "pagination" not in r.text
+
+
+async def test_backups_page_pagination_german(
+    client: httpx.AsyncClient, roots: dict[str, Path]
+) -> None:
+    _put_databases(roots["a"], 25)
+    r = await client.get("/jobs/j/backups?page=2&lang=de")
+    assert "Datenbanken 21–25 von 25" in r.text

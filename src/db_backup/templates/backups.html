@@ -13,7 +13,7 @@
   {% endif %}
 </div>
 {% for database, rows in backups.items() %}
-<div class="card mb-3">
+<div class="card mb-3" data-database="{{ database }}">
   <div class="card-header"><h3 class="card-title">{{ icon("database", "me-1") }}{{ database }}</h3></div>
   <div class="table-responsive">
     <table class="table table-vcenter card-table">
@@ -37,4 +37,22 @@
 {% else %}
 <div class="empty"><p class="empty-title">{{ t("backups.empty") }}</p></div>
 {% endfor %}
+{% if pages > 1 %}
+<div class="d-flex align-items-center">
+  <p class="m-0 text-secondary">{{ t("backups.page_info", first=first, last=last, total=total) }}</p>
+  <ul class="pagination m-0 ms-auto">
+    <li class="page-item{% if page == 1 %} disabled{% endif %}">
+      <a class="page-link" href="?page={{ page - 1 }}"{% if page == 1 %} tabindex="-1" aria-disabled="true"{% endif %}>{{ t("pagination.prev") }}</a>
+    </li>
+    {% for p in range(1, pages + 1) %}
+    <li class="page-item{% if p == page %} active{% endif %}">
+      <a class="page-link" href="?page={{ p }}"{% if p == page %} aria-current="page"{% endif %}>{{ p }}</a>
+    </li>
+    {% endfor %}
+    <li class="page-item{% if page == pages %} disabled{% endif %}">
+      <a class="page-link" href="?page={{ page + 1 }}"{% if page == pages %} tabindex="-1" aria-disabled="true"{% endif %}>{{ t("pagination.next") }}</a>
+    </li>
+  </ul>
+</div>
+{% endif %}
 {% endblock %}

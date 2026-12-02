@@ -189,7 +189,7 @@ See [Authentication](#authentication) for who may call what.
 |---|---|
 | `/` | Overview: counters, job x database x target table, status filter, auto-refresh |
 | `/jobs/{name}` | Schedule, targets, retention and run history |
-| `/jobs/{name}/backups` | Backups of the job, listed live from the targets (unreachable targets are marked) |
+| `/jobs/{name}/backups` | Backups of the job, listed live from the targets (unreachable targets are marked), 20 databases per page (`?page=N`) |
 | `/jobs/{name}/backups/{target}/{database}/{filename}` | Streams one backup (download) |
 | `/login`, `/logout` | Login form / sign out (`POST /logout`) |
 | `/admin/import-history` | `POST`: load history from the store into the cache |
