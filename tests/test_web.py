@@ -208,8 +208,9 @@ async def test_navbar_menu(client: httpx.AsyncClient) -> None:
     for href, label in [("/", "Overview"), ("/docs", "API"), ("/metrics", "Metrics")]:
         assert f'href="{href}"' in nav and label in nav
     assert nav.count('class="nav-link-icon') >= 3
-    # theme and language are dropdowns with icons
-    assert nav.count('data-bs-toggle="dropdown"') == 2
+    # user menu (signed in), theme and language are dropdowns with icons
+    assert nav.count('data-bs-toggle="dropdown"') == 3
+    assert 'action="/logout"' in nav and "icon-tabler-logout" in nav
     for choice, icon_name in [("system", "device-desktop"), ("light", "sun"), ("dark", "moon")]:
         assert f'data-theme-choice="{choice}"' in nav
         assert f"icon-tabler-{icon_name}" in nav

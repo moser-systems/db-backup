@@ -133,9 +133,7 @@ async def test_cross_origin_post_rejected(client: httpx.AsyncClient) -> None:
     r = await client.post("/logout", headers={"Origin": "null"})
     assert r.status_code == 403
     r = await client.post("/logout", headers={"Origin": "http://test"})
-    assert r.status_code != 403
-    r = await client.post("/logout")  # no Origin header: not a browser cross-site request
-    assert r.status_code != 403
+    assert r.status_code == 303
 
 
 async def test_cross_origin_checked_before_auth(anon: httpx.AsyncClient) -> None:

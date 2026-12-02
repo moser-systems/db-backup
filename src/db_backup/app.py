@@ -28,6 +28,7 @@ from db_backup.status import ErrorCategory
 from db_backup.storage import Storage, build_storage
 from db_backup.web import STATIC_DIR
 from db_backup.web import router as web_router
+from db_backup.web_auth import router as web_auth_router
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +150,7 @@ def create_app(
     app = FastAPI(title="db-backup", version=__version__, lifespan=lifespan)
     app.include_router(api_router)
     app.include_router(web_router)
+    app.include_router(web_auth_router)
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     # Set here, not in the lifespan: usable before startup (tests, middleware).
     app.state.sessions = SessionStore(config.auth.session_ttl)

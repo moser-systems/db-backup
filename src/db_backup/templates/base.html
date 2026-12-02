@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="refresh" content="60">
+  {% block refresh %}<meta http-equiv="refresh" content="60">{% endblock %}
   <meta name="color-scheme" content="light dark">
   <title>{% block title %}{{ t("app.title") }}{% endblock %}</title>
   <script>
@@ -53,6 +53,20 @@
         <img src="/static/logo.svg" alt="" width="32" height="32" class="me-2">{{ t("app.title") }}
       </a>
       <div class="navbar-nav flex-row order-md-last">
+        {% if user %}
+        <div class="nav-item dropdown">
+          <a href="#" class="nav-link px-2" data-bs-toggle="dropdown" role="button" aria-expanded="false"
+             aria-label="{{ t('nav.user') }}" title="{{ t('nav.user') }}">
+            {{ icon("user") }}<span class="ms-1">{{ user }}</span>
+          </a>
+          <div class="dropdown-menu dropdown-menu-end dropdown-menu-arrow">
+            <h6 class="dropdown-header">{{ user }}</h6>
+            <form method="post" action="/logout" class="m-0">
+              <button type="submit" class="dropdown-item">{{ icon("logout", "dropdown-item-icon") }}{{ t("nav.logout") }}</button>
+            </form>
+          </div>
+        </div>
+        {% endif %}
         <div class="nav-item dropdown">
           <a href="#" class="nav-link px-2" data-bs-toggle="dropdown" role="button" aria-expanded="false"
              aria-label="{{ t('theme.label') }}" title="{{ t('theme.label') }}">

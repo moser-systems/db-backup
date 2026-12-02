@@ -14,6 +14,7 @@ import uvicorn
 
 from db_backup.app import create_app
 from db_backup.status import ErrorCategory
+from tests.auth_helpers import TEST_PASSWORD, TEST_USER
 from tests.fakes import FakeDumper
 from tests.test_api import make_config
 from tests.test_state import result
@@ -63,6 +64,11 @@ def test_overview_filter_and_detail(base_url: str) -> None:
         try:
             page = browser.new_page()
             page.goto(base_url + "/")
+            page.wait_for_url("**/login?next=%2F")
+            page.fill("input[name=username]", TEST_USER)
+            page.fill("input[name=password]", TEST_PASSWORD)
+            page.click("button[type=submit]")
+            page.wait_for_url(base_url + "/")
             assert page.locator("tr[data-status]").count() >= 2
             page.click("a[href='/?status=failed']")
             page.wait_for_url("**/?status=failed")

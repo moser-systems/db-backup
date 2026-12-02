@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import httpx
+
 from db_backup.auth import hash_password
 
 TEST_USER = "admin"
@@ -16,3 +18,9 @@ AUTH: dict[str, str] = {
     "api_token": API_TOKEN,
     "metrics_token": METRICS_TOKEN,
 }
+
+
+async def login(client: httpx.AsyncClient) -> None:
+    """Log in through the real form; the client keeps the session cookie."""
+    r = await client.post("/login", data={"username": TEST_USER, "password": TEST_PASSWORD})
+    assert r.status_code == 303, r.status_code

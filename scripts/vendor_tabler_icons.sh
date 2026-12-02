@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ICONS=(
-  layout-dashboard api chart-line
+  layout-dashboard api chart-line user logout
   sun moon device-desktop language check
   circle-check clock-exclamation alert-triangle help-circle
   database server calendar-time clock cloud-upload archive file-zip history

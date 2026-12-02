@@ -19,7 +19,9 @@ from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 
 from db_backup import __version__
+from db_backup.access import SESSION_COOKIE
 from db_backup.api import JobDetail, RunOut, StatusEntryOut, job_summary, status_response
+from db_backup.auth import SessionStore
 from db_backup.config import AppConfig
 from db_backup.i18n import COOKIE, LANGS, Translator, negotiate
 from db_backup.scheduler import Scheduler
@@ -103,7 +105,10 @@ def _context(request: Request, now: datetime, **extra: Any) -> dict[str, Any]:
     config: AppConfig = request.app.state.config
     tz = ZoneInfo(config.server.timezone)
     tr = Translator(_lang(request))
+    sessions: SessionStore = request.app.state.sessions
+    signed_in = sessions.valid(request.cookies.get(SESSION_COOKIE))
     return {
+        "user": config.auth.username if signed_in else None,
         "version": __version__,
         "now": now,
         "nav": "overview",  # every UI page belongs to the overview menu entry
