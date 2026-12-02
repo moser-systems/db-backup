@@ -40,7 +40,7 @@ Run the published image with your config and secrets:
 docker run -d --name db-backup -p 8080:8080 \
   -v "$PWD/config.yaml:/etc/db-backup/config.yaml:ro" \
   --env-file .env \
-  ghcr.io/moser-systems/db-backup:0.3.0
+  ghcr.io/moser-systems/db-backup:0.4.0
 ```
 
 Start from [`deploy/config.example.yaml`](deploy/config.example.yaml) and
@@ -256,11 +256,11 @@ hash:
 
 ```sh
 db-backup hash-password
-docker run --rm -it ghcr.io/moser-systems/db-backup:0.3.0 db-backup hash-password
+docker run --rm -it ghcr.io/moser-systems/db-backup:0.4.0 db-backup hash-password
 ```
 
 On a terminal it asks twice (repeat prompt); piped input is read as the first line only. To pipe
-into Docker use `docker run --rm -i` (no `-t`), e.g. `printf '%s\n' "$PW" | docker run --rm -i ghcr.io/moser-systems/db-backup:0.3.0 db-backup hash-password`.
+into Docker use `docker run --rm -i` (no `-t`), e.g. `printf '%s\n' "$PW" | docker run --rm -i ghcr.io/moser-systems/db-backup:0.4.0 db-backup hash-password`.
 
 Put the output into the environment (unquoted in `.env`) and reference it as
 `password_hash: ${DB_BACKUP_ADMIN_HASH}`. Alternatively set the plain password as
