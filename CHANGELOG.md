@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `DB_BACKUP_ADMIN_PASSWORD`: set the admin password as a plain environment variable (hashed at
+  startup) instead of `auth.password_hash`; the `auth` section is then optional. Setting both is a
+  startup error.
+
 ## [0.3.0] - 2026-12-02
 
 ### Breaking

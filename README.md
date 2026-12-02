@@ -82,18 +82,23 @@ missing variable is a startup error. Durations use `90s`, `30m`, `2h`, `1d` (or 
 | `history_keep` | `50` | Run history entries kept per job x database x target |
 | `timezone` | `UTC` | IANA zone used to evaluate cron schedules |
 
-### `auth` (required)
+### `auth`
 
 | Key | Default | Description |
 |---|---|---|
 | `username` | `admin` | Login name |
-| `password_hash` | required | `scrypt:<n>:<r>:<p>:<salt>:<hash>`; generate with `db-backup hash-password` |
+| `password_hash` | required unless `DB_BACKUP_ADMIN_PASSWORD` is set | `scrypt:<n>:<r>:<p>:<salt>:<hash>`; generate with `db-backup hash-password` |
 | `api_token` | unset | Optional Bearer token (>= 16 characters) for `/api/v1/*` only |
 | `metrics_token` | unset | Optional (>= 16 characters). If unset, `/metrics` is open; if set, it needs `Bearer <metrics_token>` or a logged-in session |
 | `session_ttl` | `12h` | Absolute session lifetime (not extended by activity) |
 
-A missing or invalid `auth` section is a startup error (exit code 2). `deploy/.env.example` ships
-an invalid placeholder for `DB_BACKUP_ADMIN_HASH` on purpose, so you cannot run with a default.
+The admin password comes from exactly one of two places: `auth.password_hash` in the config, or
+the plain password in the environment variable `DB_BACKUP_ADMIN_PASSWORD` (also read from `.env`),
+which is hashed at startup. With `DB_BACKUP_ADMIN_PASSWORD` the `auth` section is optional (all
+other keys keep their defaults). Setting both, setting neither, an empty
+`DB_BACKUP_ADMIN_PASSWORD` or an invalid hash is a startup error (exit code 2).
+`deploy/.env.example` ships an invalid placeholder for `DB_BACKUP_ADMIN_HASH` on purpose, so you
+cannot run with a default.
 
 ### `defaults`
 
@@ -163,6 +168,7 @@ the UI/API/metrics.
 | Variable | Description |
 |---|---|
 | `DB_BACKUP_CONFIG` | Path to the YAML config (default `/etc/db-backup/config.yaml`) |
+| `DB_BACKUP_ADMIN_PASSWORD` | Plain admin password, hashed at startup; alternative to `auth.password_hash` (setting both is an error) |
 
 ## Backup layout
 
@@ -257,7 +263,9 @@ On a terminal it asks twice (repeat prompt); piped input is read as the first li
 into Docker use `docker run --rm -i` (no `-t`), e.g. `printf '%s\n' "$PW" | docker run --rm -i ghcr.io/moser-systems/db-backup:0.3.0 db-backup hash-password`.
 
 Put the output into the environment (unquoted in `.env`) and reference it as
-`password_hash: ${DB_BACKUP_ADMIN_HASH}`.
+`password_hash: ${DB_BACKUP_ADMIN_HASH}`. Alternatively set the plain password as
+`DB_BACKUP_ADMIN_PASSWORD` and leave `password_hash` out; the hash is then created at every start.
+Prefer the hash where the environment of the container is visible to others (e.g. `docker inspect`).
 
 **API token.** With `auth.api_token` set, scripts can call the API without a session:
 

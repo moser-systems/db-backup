@@ -26,9 +26,10 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from db_backup.auth import check_hash_format
+from db_backup.auth import check_hash_format, hash_password
 
 DEFAULT_SCHEDULE = "0 2 * * *"
+ADMIN_PASSWORD_ENV = "DB_BACKUP_ADMIN_PASSWORD"
 JOB_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]*$")
 _ENV_RE = re.compile(r"\$\{([A-Z0-9_]+)\}")
 _DURATION_RE = re.compile(r"^(\d+)([smhd])$")
@@ -304,6 +305,28 @@ def _format_errors(exc: ValidationError) -> str:
     return "invalid configuration:\n" + "\n".join(lines)
 
 
+def _apply_admin_password(data: dict[str, Any], env: Mapping[str, str]) -> None:
+    """Exactly one of ``DB_BACKUP_ADMIN_PASSWORD`` (hashed here) or ``auth.password_hash``."""
+    auth = data.get("auth")
+    if auth is None:
+        auth = {}
+    if not isinstance(auth, dict):
+        return  # let validation report the wrong type
+    password = env.get(ADMIN_PASSWORD_ENV)
+    has_hash = auth.get("password_hash") is not None
+    if password is not None:
+        if has_hash:
+            raise ConfigError(f"set either {ADMIN_PASSWORD_ENV} or auth.password_hash, not both")
+        if not password:
+            raise ConfigError(f"{ADMIN_PASSWORD_ENV} must not be empty")
+        data["auth"] = {**auth, "password_hash": hash_password(password)}
+    elif not has_hash:
+        raise ConfigError(
+            f"admin password missing: set {ADMIN_PASSWORD_ENV} or auth.password_hash"
+            " (generate one with: db-backup hash-password)"
+        )
+
+
 def load_config(path: Path, env: Mapping[str, str] | None = None) -> AppConfig:
     if env is None:
         env = {**{k: v for k, v in dotenv_values(".env").items() if v is not None}, **os.environ}
@@ -321,6 +344,7 @@ def load_config(path: Path, env: Mapping[str, str] | None = None) -> AppConfig:
     data = _interpolate(raw, env, missing)
     if missing:
         raise ConfigError("missing environment variables: " + ", ".join(missing))
+    _apply_admin_password(data, env)
     try:
         return AppConfig.model_validate(data)
     except ValidationError as exc:

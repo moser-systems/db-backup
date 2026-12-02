@@ -4,6 +4,7 @@ from typing import Any
 
 import pytest
 
+from db_backup.auth import verify_password
 from db_backup.config import ConfigError, Settings, load_config, parse_duration
 from tests.auth_helpers import API_TOKEN, METRICS_TOKEN, TEST_HASH
 from tests.conftest import (
@@ -207,3 +208,49 @@ def test_auth_secrets_not_in_repr(tmp_path: Path) -> None:
     shown = repr(cfg) + str(cfg)
     for secret in (TEST_HASH, API_TOKEN, METRICS_TOKEN):
         assert secret not in shown
+
+
+def _drop_hash(d: dict[str, Any]) -> None:
+    del d["auth"]["password_hash"]
+
+
+def test_admin_password_env_without_auth_section(tmp_path: Path) -> None:
+    env = _env() | {"DB_BACKUP_ADMIN_PASSWORD": "s3cret-pw"}
+    cfg = load_config(write_mutated(tmp_path, _drop_auth), env=env)
+    assert cfg.auth.username == "admin"
+    assert verify_password("s3cret-pw", cfg.auth.password_hash.get_secret_value())
+    assert "s3cret-pw" not in repr(cfg) + str(cfg)
+
+
+def test_admin_password_env_with_auth_section_without_hash(tmp_path: Path) -> None:
+    env = _env() | {"DB_BACKUP_ADMIN_PASSWORD": "s3cret-pw"}
+    cfg = load_config(write_mutated(tmp_path, _drop_hash), env=env)
+    assert verify_password("s3cret-pw", cfg.auth.password_hash.get_secret_value())
+    assert cfg.auth.api_token is not None  # rest of the auth section is kept
+
+
+def test_admin_password_env_and_hash_is_error(tmp_path: Path) -> None:
+    env = _env() | {"DB_BACKUP_ADMIN_PASSWORD": "s3cret-pw"}
+    with pytest.raises(ConfigError, match="DB_BACKUP_ADMIN_PASSWORD.*auth.password_hash"):
+        load_config(write(tmp_path, MINIMAL_YAML), env=env)
+
+
+def test_admin_password_env_empty_is_error(tmp_path: Path) -> None:
+    env = _env() | {"DB_BACKUP_ADMIN_PASSWORD": ""}
+    with pytest.raises(ConfigError, match="DB_BACKUP_ADMIN_PASSWORD"):
+        load_config(write_mutated(tmp_path, _drop_auth), env=env)
+
+
+@pytest.mark.parametrize("mutation", [_drop_auth, _drop_hash])
+def test_no_password_at_all_names_both_options(tmp_path: Path, mutation: Mutation) -> None:
+    with pytest.raises(ConfigError, match="DB_BACKUP_ADMIN_PASSWORD.*auth.password_hash"):
+        load_config(write_mutated(tmp_path, mutation), env=_env())
+
+
+def test_admin_password_env_with_empty_auth_key(tmp_path: Path) -> None:
+    def mutate(d: dict[str, Any]) -> None:
+        d["auth"] = None
+
+    env = _env() | {"DB_BACKUP_ADMIN_PASSWORD": "s3cret-pw"}
+    cfg = load_config(write_mutated(tmp_path, mutate), env=env)
+    assert verify_password("s3cret-pw", cfg.auth.password_hash.get_secret_value())
