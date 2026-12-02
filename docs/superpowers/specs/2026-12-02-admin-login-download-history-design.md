@@ -216,7 +216,11 @@ deshalb wie bisher. Das ist mit einem Test abgesichert, auch für eine DB namens
 }
 ```
 
+- Das Beispiel ist zur Lesbarkeit eingerückt; geschrieben wird kompaktes JSON (gleiche
+  Schlüsselreihenfolge, abschliessender Zeilenumbruch). Eingerückte Files werden weiterhin gelesen.
 - `runs` ist nach `started_at` absteigend sortiert und hat höchstens `history_keep` Einträge.
+  Das File ist nie grösser als das Leselimit (1 MiB): Passen `history_keep` Läufe nicht hinein,
+  werden die ältesten weggelassen, sonst wäre das File danach nicht mehr lesbar.
 - `error` ist ausschliesslich eine Fehlerkategorie aus `ErrorCategory`, nie Rohtext, Hosts oder
   Pfade. Für `size` gilt dasselbe wie im Cache (nur bei Erfolg gesetzt).
 - `target` steht im File, ist aber nur informativ. Beim Import zählt das Ziel, aus dem gelesen
@@ -260,7 +264,9 @@ Bucket/Pfad.
 1. Für jeden konfigurierten Job, jedes seiner Ziele und jede DB, die in diesem Ziel unter
    `<job>/` vorkommt (aus dem Listing, nicht aus dem Cache): `history.json` mit Grössenlimit
    lesen und validieren. Kaputte Files, falsche `version` oder Einträge mit unbekannter
-   Fehlerkategorie werden übersprungen und geloggt.
+   Fehlerkategorie werden übersprungen und geloggt. Timeouts: das Listing pro Job × Ziel hat
+   eigene 30 s (scheitert es, wird das Ziel übersprungen), jedes `history.json` eigene 30 s
+   (scheitert das Lesen, wird nur dieses File übersprungen), nicht ein Budget für das ganze Ziel.
 2. Läufe in `runs` einfügen, dedupliziert über `(job, database, target, started_at)` per
    `INSERT … WHERE NOT EXISTS` (Import und Lauf-Aufzeichnung laufen unter dem bestehenden
    Cache-Lock). Danach pro Schlüssel wie bisher auf `history_keep` kürzen.
