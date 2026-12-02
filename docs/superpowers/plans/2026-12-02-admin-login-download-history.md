@@ -184,7 +184,7 @@ pytest/pytest-asyncio, stdlib `hashlib.scrypt`, `secrets`, `hmac`.
   - `test_login_throttled`: 5 failures → 6th attempt (even with correct password) 429.
   - `test_logout`: POST `/logout` → 303 `/login`, cookie cleared, old session id now invalid (GET `/` → 303).
 - [ ] **Step 2:** run → FAIL.
-- [ ] **Step 3: Implement** routes (form parsing via `request.form()`; `python-multipart` is already a FastAPI extra? — if `request.form()` needs it and it is missing, parse `application/x-www-form-urlencoded` with `urllib.parse.parse_qs` from `await request.body()` instead of adding a dependency). Client IP = `request.client.host`. Login page extends `base.html` (theme + language switchers stay). Navbar: user dropdown with username, "Logout" (POST form) — the import entry is added in Task 10. i18n keys `login.*`, `nav.logout`, `nav.user` in en/de.
+- [ ] **Step 3: Implement** routes (`python-multipart` is not installed and no dependency is added: parse the `application/x-www-form-urlencoded` body with `urllib.parse.parse_qs(await request.body())`, max body 4 KiB → 413). Client IP = `request.client.host`. Login page extends `base.html` (theme + language switchers stay). Navbar: user dropdown with username, "Logout" (POST form) — the import entry is added in Task 10. i18n keys `login.*`, `nav.logout`, `nav.user` in en/de.
 - [ ] **Step 4:** unit tests pass; update Playwright test to log in first; `uv run pytest -m integration -k playwright` passes (needs Docker/browsers; if not available locally, note it for CI).
 - [ ] **Step 5:** Commit `feat(ui): login page, logout and user menu`.
 
