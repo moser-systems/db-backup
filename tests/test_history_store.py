@@ -216,3 +216,28 @@ async def test_write_result_history_never_raises(
     assert all("secret" not in r.getMessage() for r in errors)
     assert all(r.exc_info is None for r in errors)
     await cache.close()
+
+
+async def test_partially_invalid_file_not_overwritten(tmp_path: Path) -> None:
+    cache = await open_cache(tmp_path)
+    root = tmp_path / "nas"
+    (root / "j" / "shop").mkdir(parents=True)
+    path = root / "j" / "shop" / "history.json"
+    good = {
+        "started_at": "2026-12-01T02:00:00+00:00",
+        "finished_at": "2026-12-01T02:01:00+00:00",
+        "ok": True,
+        "size": 1,
+        "error": None,
+    }
+    doc = {
+        "format": "db-backup/history",
+        "version": 1,
+        "runs": [good, good | {"started_at": "2026-12-01T03:00:00+00:00", "error": "future_cat"}],
+    }
+    content = json.dumps(doc).encode()
+    path.write_bytes(content)
+    with pytest.raises(HistoryFileError):
+        await write_history(LocalStorage("nas", root), cache, result_at(0), "nas", 50)
+    assert path.read_bytes() == content
+    await cache.close()

@@ -22,12 +22,14 @@ from db_backup.cache import Cache, RunRow
 from db_backup.runner import DatabaseResult, TargetResult
 from db_backup.status import ErrorCategory
 from db_backup.storage import Storage, StorageError, StorageNotFound, read_bytes
+from db_backup.storage.base import Writer
 
 logger = logging.getLogger(__name__)
 
 HISTORY_FORMAT = "db-backup/history"
 HISTORY_VERSION = 1
 HISTORY_TIMEOUT = 30.0  # seconds per target
+ABORT_TIMEOUT = 5.0
 _VALID_ERRORS = frozenset(e.value for e in ErrorCategory)
 
 
@@ -141,6 +143,13 @@ def _current_run(result: DatabaseResult, tr: TargetResult) -> HistoryRun:
     )
 
 
+async def _bounded_abort(writer: Writer) -> None:
+    try:
+        await asyncio.wait_for(writer.abort(), ABORT_TIMEOUT)
+    except Exception:
+        logger.debug("history writer abort failed", exc_info=True)
+
+
 async def write_history(
     storage: Storage, cache: Cache, result: DatabaseResult, target: str, keep: int
 ) -> None:
@@ -156,15 +165,8 @@ async def write_history(
             raise _ReadFailed("history read failed") from e
         existing, skipped = parse_history(raw)
         if skipped:
-            logger.warning(
-                "history entries skipped",
-                extra={
-                    "job": result.job,
-                    "database": result.database,
-                    "target": target,
-                    "skipped": skipped,
-                },
-            )
+            # Rewriting would silently delete these entries (e.g. after a rollback).
+            raise HistoryFileError(f"{skipped} invalid entries")
     except StorageNotFound:
         rows = await cache.runs_for(result.job, result.database, target, keep)
         existing = [_from_row(r) for r in rows]
@@ -175,7 +177,7 @@ async def write_history(
         await writer.write(data)
         await writer.commit()
     except BaseException:
-        await asyncio.shield(writer.abort())
+        await asyncio.shield(_bounded_abort(writer))
         raise
 
 
@@ -195,7 +197,7 @@ async def _write_one(
         logger.error("history write failed: history read failed", extra=log)
         logger.debug("history read error detail: %r", e.__cause__, extra=log)
     except Exception as e:
-        logger.error("history write failed: history write failed", extra=log)
+        logger.error("history write failed: store write failed", extra=log)
         logger.debug("history write error detail: %r", e, extra=log)
 
 
