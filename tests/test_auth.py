@@ -1,10 +1,17 @@
 import io
 import sys
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from db_backup.__main__ import main
-from db_backup.auth import check_hash_format, hash_password, verify_password
+from db_backup.auth import (
+    LoginThrottle,
+    SessionStore,
+    check_hash_format,
+    hash_password,
+    verify_password,
+)
 
 
 def test_hash_roundtrip() -> None:
@@ -54,3 +61,79 @@ def test_cli_empty_password_exits_2(
         main()
     assert exc.value.code == 2
     assert capsys.readouterr().out == ""
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = datetime(2026, 1, 1, tzinfo=UTC)
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def advance(self, **kw: float) -> None:
+        self.now += timedelta(**kw)
+
+
+def test_session_create_valid_delete() -> None:
+    store = SessionStore(timedelta(hours=1), clock=FakeClock())
+    sid = store.create()
+    assert len(sid) >= 43
+    assert store.valid(sid)
+    store.delete(sid)
+    assert not store.valid(sid)
+    store.delete(sid)
+    store.delete(None)
+
+
+def test_session_expires_after_ttl() -> None:
+    clock = FakeClock()
+    store = SessionStore(timedelta(minutes=10), clock=clock)
+    sid = store.create()
+    clock.advance(minutes=10, seconds=-1)
+    assert store.valid(sid)
+    clock.advance(seconds=1)
+    assert not store.valid(sid)
+
+
+def test_session_unknown_and_none_invalid() -> None:
+    store = SessionStore(timedelta(hours=1), clock=FakeClock())
+    assert not store.valid(None)
+    assert not store.valid("nope")
+
+
+def test_throttle_blocks_after_5_in_window() -> None:
+    t = LoginThrottle(clock=FakeClock())
+    for _ in range(4):
+        t.failure("1.1.1.1")
+    assert not t.blocked("1.1.1.1")
+    t.failure("1.1.1.1")
+    assert t.blocked("1.1.1.1")
+
+
+def test_throttle_unblocks_when_oldest_leaves_window() -> None:
+    clock = FakeClock()
+    t = LoginThrottle(clock=clock)
+    for _ in range(5):
+        t.failure("ip")
+        clock.advance(minutes=1)
+    assert t.blocked("ip")
+    clock.advance(minutes=10, seconds=-1)  # oldest at exactly 15 min - 1s
+    assert t.blocked("ip")
+    clock.advance(seconds=1)
+    assert not t.blocked("ip")
+
+
+def test_throttle_success_resets() -> None:
+    t = LoginThrottle(clock=FakeClock())
+    for _ in range(5):
+        t.failure("ip")
+    t.success("ip")
+    assert not t.blocked("ip")
+
+
+def test_throttle_per_ip() -> None:
+    t = LoginThrottle(clock=FakeClock())
+    for _ in range(5):
+        t.failure("a")
+    assert t.blocked("a")
+    assert not t.blocked("b")
