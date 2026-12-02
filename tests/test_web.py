@@ -7,6 +7,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from db_backup.access import SESSION_COOKIE
 from db_backup.app import create_app
 from db_backup.config import AppConfig
 from db_backup.state import StateService
@@ -102,6 +103,7 @@ async def test_tenant_controlled_names_are_html_escaped(tmp_path: Path) -> None:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as c:
+            c.cookies.set(SESSION_COOKIE, app.state.sessions.create())
             for url in ("/", "/jobs/w"):
                 html = (await c.get(url)).text
                 assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html, url

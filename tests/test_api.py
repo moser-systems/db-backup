@@ -8,11 +8,12 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from db_backup.access import SESSION_COOKIE
 from db_backup.app import create_app
 from db_backup.config import AppConfig
 from db_backup.state import StateService
 from db_backup.status import ErrorCategory
-from tests.auth_helpers import AUTH
+from tests.auth_helpers import AUTH, METRICS_TOKEN
 from tests.fakes import FakeDumper
 from tests.test_state import result
 
@@ -119,7 +120,9 @@ async def app(cfg: AppConfig) -> AsyncIterator[FastAPI]:
 @pytest.fixture
 async def client(app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+    headers = {"Authorization": f"Bearer {METRICS_TOKEN}"}  # only /metrics looks at it
+    async with httpx.AsyncClient(transport=transport, base_url="http://test", headers=headers) as c:
+        c.cookies.set(SESSION_COOKIE, app.state.sessions.create())
         yield c
 
 

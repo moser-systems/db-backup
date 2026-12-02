@@ -13,12 +13,13 @@ import pytest
 from fastapi import FastAPI
 
 from db_backup import __main__ as cli
+from db_backup.access import SESSION_COOKIE
 from db_backup.app import create_app, make_job_runner
 from db_backup.config import AppConfig, LocalTarget
 from db_backup.naming import backup_key
 from db_backup.storage.base import Storage, StoredObject
 from db_backup.storage.local import LocalStorage
-from tests.auth_helpers import AUTH, TEST_HASH
+from tests.auth_helpers import AUTH, METRICS_TOKEN, TEST_HASH
 from tests.fakes import FailingStorage, FakeDumper
 
 POLL_TIMEOUT = 10.0
@@ -45,7 +46,12 @@ def config(tmp_path: Path, **server: Any) -> AppConfig:
 
 
 def client_for(app: FastAPI) -> httpx.AsyncClient:
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    c = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    c.cookies.set(SESSION_COOKIE, app.state.sessions.create())
+    return c
+
+
+METRICS_AUTH = {"Authorization": f"Bearer {METRICS_TOKEN}"}
 
 
 async def wait_rebuilt(client: httpx.AsyncClient) -> dict[str, Any]:
@@ -109,7 +115,7 @@ async def test_fresh_cache_is_rebuilding_before_serving(tmp_path: Path) -> None:
         body = (await client.get("/api/v1/status")).json()
         assert body["rebuilding"] is True
         assert [e["status"] for e in body["entries"]] == ["unknown"]
-        metrics = (await client.get("/metrics")).text
+        metrics = (await client.get("/metrics", headers=METRICS_AUTH)).text
         assert "dbbackup_cache_rebuilding 1.0" in metrics
         assert "dbbackup_last_success_timestamp_seconds{" not in metrics
         storage.release.set()
@@ -176,7 +182,7 @@ async def test_job_runner_counts_each_run_once(tmp_path: Path) -> None:
             app.state.state,
         )
         await run(cfg.resolved_jobs()[0])
-        text = (await client.get("/metrics")).text
+        text = (await client.get("/metrics", headers=METRICS_AUTH)).text
         assert 'dbbackup_runs_total{job="j",status="ok"} 1.0' in text
         body = (await client.get("/api/v1/status")).json()
         assert body["entries"][0]["status"] == "ok"
@@ -210,7 +216,7 @@ async def test_job_runner_setup_failure_is_recorded(tmp_path: Path, case: str) -
         await run(cfg.resolved_jobs()[0])  # must not raise
         body = (await client.get("/api/v1/status")).json()
         assert [(e["status"], e["error"]) for e in body["entries"]] == [("failed", "dump_failed")]
-        text = (await client.get("/metrics")).text
+        text = (await client.get("/metrics", headers=METRICS_AUTH)).text
         assert 'dbbackup_runs_total{job="j",status="failed"} 1.0' in text
         status_text = (await client.get("/api/v1/status")).text
         assert "db-secret-host" not in status_text and "db-secret-host" not in text
