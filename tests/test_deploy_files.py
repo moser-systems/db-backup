@@ -58,6 +58,12 @@ def test_compose_config_loads() -> None:
     assert load_config(DEPLOY / "config.compose.yaml", env).resolved_jobs()
 
 
+def test_nomad_job_has_admin_hash() -> None:
+    text = (DEPLOY / "db-backup.nomad.hcl").read_text()
+    assert "password_hash: $${DB_BACKUP_ADMIN_HASH}" in text
+    assert "DB_BACKUP_ADMIN_HASH={{ .admin_hash }}" in text
+
+
 def test_scrape_config_honors_labels() -> None:
     # Our series carry a `job` label; without honor_labels Prometheus renames it to
     # `exported_job` and DbBackupMissing's `on(job)` match breaks.

@@ -1,8 +1,9 @@
 # Nomad job: db-backup runs as a long-lived service (not a batch job).
 # Secrets live in the Nomad variable "nomad/jobs/db-backup" with keys:
-#   mariadb_password, postgres_password, s3_access_key, s3_secret_key, ftp_password
+#   mariadb_password, postgres_password, s3_access_key, s3_secret_key, ftp_password, admin_hash
+#   (admin_hash: output of `db-backup hash-password`)
 #   nomad var put nomad/jobs/db-backup mariadb_password=... postgres_password=... \
-#       s3_access_key=... s3_secret_key=... ftp_password=...
+#       s3_access_key=... s3_secret_key=... ftp_password=... admin_hash=...
 job "db-backup" {
   datacenters = ["dc1"]
   type        = "service"
@@ -65,6 +66,11 @@ job "db-backup" {
             listen: 0.0.0.0:8080
             timezone: Europe/Zurich
             cache_path: /alloc/data/state.sqlite
+          auth:
+            username: admin
+            password_hash: $${DB_BACKUP_ADMIN_HASH}
+            # api_token: $${API_TOKEN}         # >= 16 chars; Bearer token for /api/v1/*
+            # metrics_token: $${METRICS_TOKEN} # >= 16 chars; if set, /metrics requires it
           targets:
             s3-main:
               type: s3
@@ -114,6 +120,7 @@ job "db-backup" {
           S3_ACCESS_KEY={{ .s3_access_key }}
           S3_SECRET_KEY={{ .s3_secret_key }}
           FTP_PASSWORD={{ .ftp_password }}
+          DB_BACKUP_ADMIN_HASH={{ .admin_hash }}
           {{ end }}
         EOT
       }
