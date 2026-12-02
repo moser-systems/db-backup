@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}{{ t("backups.title") }} – {{ job.name }} – {{ t("app.title") }}{% endblock %}
+{% block content %}
+<div class="card mb-3">
+  <div class="card-header">
+    <h3 class="card-title"><a href="/jobs/{{ job.name | urlencode }}" class="me-2 text-secondary" title="{{ job.name }}">{{ icon("arrow-left") }}</a>{{ icon("archive", "me-1") }}{{ t("backups.title") }} – {{ job.name }}</h3>
+  </div>
+  {% if unreachable %}
+  <div class="card-body pb-0">
+    <div class="alert alert-warning mb-0">{{ icon("alert-triangle", "me-1") }}{{ t("backups.unreachable", targets=unreachable | join(", ")) }}</div>
+  </div>
+  {% endif %}
+</div>
+{% for database, rows in backups.items() %}
+<div class="card mb-3">
+  <div class="card-header"><h3 class="card-title">{{ icon("database", "me-1") }}{{ database }}</h3></div>
+  <div class="table-responsive">
+    <table class="table table-vcenter card-table">
+      <thead><tr><th>{{ t("backups.time") }}</th><th>{{ t("backups.file") }}</th><th>{{ t("backups.download") }}</th></tr></thead>
+      <tbody>
+      {% for row in rows %}
+        <tr class="backup-row">
+          <td><span title="{{ local(row.timestamp) }}">{{ rel(row.timestamp, now) }}</span></td>
+          <td><code>{{ row.filename }}</code></td>
+          <td>
+            {% for target in targets if target in row.sizes %}
+              <a class="btn btn-sm btn-outline-primary me-1" href="/jobs/{{ job.name | urlencode }}/backups/{{ target | urlencode }}/{{ database | urlencode }}/{{ row.filename | urlencode }}">{{ icon("download", "me-1") }}{{ target }} ({{ row.sizes[target] | filesize }})</a>
+            {% endfor %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% else %}
+<div class="empty"><p class="empty-title">{{ t("backups.empty") }}</p></div>
+{% endfor %}
+{% endblock %}

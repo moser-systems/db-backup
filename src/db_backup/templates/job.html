@@ -5,7 +5,10 @@
 <div class="card mb-3">
   <div class="card-header">
     <h3 class="card-title"><a href="/" class="me-2 text-secondary" title="{{ t('nav.overview') }}">{{ icon("arrow-left") }}</a>{{ icon("database", "me-1") }}{{ job.name }}</h3>
-    {% if job.running %}<div class="card-actions"><span class="badge bg-blue text-blue-fg">{{ icon("player-play") }}{{ t("job.running") }}</span></div>{% endif %}
+    <div class="card-actions">
+      <a class="btn btn-sm btn-outline-primary" href="/jobs/{{ job.name | urlencode }}/backups">{{ icon("archive", "me-1") }}{{ t("backups.link") }}</a>
+      {% if job.running %}<span class="badge bg-blue text-blue-fg ms-2">{{ icon("player-play") }}{{ t("job.running") }}</span>{% endif %}
+    </div>
   </div>
   <div class="card-body">
     <dl class="row mb-0">

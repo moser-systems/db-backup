@@ -18,6 +18,7 @@ from db_backup.api import router as api_router
 from db_backup.auth import LoginThrottle, SessionStore
 from db_backup.cache import Cache
 from db_backup.config import AppConfig, DbServer, Job
+from db_backup.downloads import router as downloads_router
 from db_backup.dumpers import Dumper, make_dumper
 from db_backup.metrics import Metrics
 from db_backup.reconcile import Reconciler
@@ -150,6 +151,7 @@ def create_app(
     app = FastAPI(title="db-backup", version=__version__, lifespan=lifespan)
     app.include_router(api_router)
     app.include_router(web_router)
+    app.include_router(downloads_router)
     app.include_router(web_auth_router)
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     # Set here, not in the lifespan: usable before startup (tests, middleware).

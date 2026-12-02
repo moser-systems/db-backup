@@ -9,6 +9,7 @@ import aioftp
 
 from db_backup.config import FtpTarget
 from db_backup.storage.base import (
+    READ_CHUNK,
     Reader,
     StorageError,
     StorageNotFound,
@@ -132,7 +133,7 @@ class _FtpReader:
 
     async def chunks(self) -> AsyncIterator[bytes]:
         try:
-            async for block in self._stream.iter_by_block():
+            async for block in self._stream.iter_by_block(READ_CHUNK):
                 yield block
         except _ERRORS as e:
             raise self._s.err("read", e) from e
