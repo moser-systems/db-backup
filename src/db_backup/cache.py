@@ -304,6 +304,28 @@ class Cache:
             for r in rows
         ]
 
+    async def runs_for(self, job: str, database: str, target: str, limit: int) -> list[RunRow]:
+        async with self._db.execute(
+            "SELECT job, database, target, started_at, finished_at, ok, size, error"
+            " FROM runs WHERE job = ? AND database = ? AND target = ?"
+            " ORDER BY id DESC LIMIT ?",
+            (job, database, target, limit),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [
+            RunRow(
+                job=r[0],
+                database=r[1],
+                target=r[2],
+                started_at=_dec_req(r[3]),
+                finished_at=_dec_req(r[4]),
+                ok=bool(r[5]),
+                size=r[6],
+                error=r[7],
+            )
+            for r in rows
+        ]
+
     async def latest_durations(self) -> dict[tuple[str, str], float]:
         async with self._db.execute(
             "SELECT job, database, started_at, finished_at FROM runs r WHERE id = ("

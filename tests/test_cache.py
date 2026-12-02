@@ -194,3 +194,14 @@ async def test_concurrent_record_and_reconcile(tmp_path: Path) -> None:
     assert len(rows) == 10
     assert all(r.last_ok is True and r.last_success_at is not None for r in rows)
     await cache.close()
+
+
+async def test_runs_for_newest_first_scoped(tmp_path: Path) -> None:
+    cache, _ = await Cache.open(tmp_path / "s.sqlite", 50)
+    for i in range(4):
+        await cache.record_result(result(at=T0 + timedelta(hours=i), targets=("t1", "t2")))
+    await cache.record_result(result(db="other", at=T0 + timedelta(hours=9)))
+    rows = await cache.runs_for("j", "d", "t1", 3)
+    assert [r.started_at for r in rows] == [T0 + timedelta(hours=i) for i in (3, 2, 1)]
+    assert {(r.job, r.database, r.target) for r in rows} == {("j", "d", "t1")}
+    await cache.close()

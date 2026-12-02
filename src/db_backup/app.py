@@ -20,6 +20,7 @@ from db_backup.cache import Cache
 from db_backup.config import AppConfig, DbServer, Job
 from db_backup.downloads import router as downloads_router
 from db_backup.dumpers import Dumper, make_dumper
+from db_backup.history_store import write_result_history
 from db_backup.metrics import Metrics
 from db_backup.reconcile import Reconciler
 from db_backup.runner import ResultRecorder, run_job, utcnow
@@ -43,6 +44,8 @@ def make_job_runner(
     dumper_factory: DumperFactory,
     storages: Mapping[str, Storage],
     recorder: ResultRecorder,
+    cache: Cache,
+    history_keep: int,
 ) -> Callable[[Job], Awaitable[None]]:
     """Scheduler ``run`` callable. Run counting happens via the StateService subscription."""
 
@@ -57,7 +60,13 @@ def make_job_runner(
             await recorder.record_job_failure(job.name, ErrorCategory.DUMP_FAILED, utcnow())
             return
         try:
-            await run_job(job, dumper, targets, recorder)
+            await run_job(
+                job,
+                dumper,
+                targets,
+                recorder,
+                after=lambda r: write_result_history(r, targets, cache, history_keep),
+            )
         except Exception:
             # Unexpected bug escaping run_job: never leave the UI showing "ok".
             # CancelledError (shutdown) is a BaseException and propagates.
@@ -116,7 +125,7 @@ def create_app(
 
             scheduler = Scheduler(
                 jobs,
-                make_job_runner(dumper_factory, active, state),
+                make_job_runner(dumper_factory, active, state, cache, srv.history_keep),
                 tz=tz,
                 max_concurrent=srv.max_concurrent_jobs,
                 on_skip=metrics.inc_skipped,

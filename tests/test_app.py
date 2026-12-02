@@ -180,6 +180,8 @@ async def test_job_runner_counts_each_run_once(tmp_path: Path) -> None:
             lambda s: FakeDumper("import sys; sys.stdout.write('dump')"),
             storages,
             app.state.state,
+            app.state.cache,
+            50,
         )
         await run(cfg.resolved_jobs()[0])
         text = (await client.get("/metrics", headers=METRICS_AUTH)).text
@@ -194,7 +196,9 @@ async def test_job_runner_uses_only_job_targets(tmp_path: Path) -> None:
     storages: dict[str, Storage] = {"nas": LocalStorage("nas", tmp_path / "nas"), "other": bad}
     app = create_app(cfg, storages=storages, start_background=False)
     async with app.router.lifespan_context(app):
-        run = make_job_runner(lambda s: FakeDumper("print('x')"), storages, app.state.state)
+        run = make_job_runner(
+            lambda s: FakeDumper("print('x')"), storages, app.state.state, app.state.cache, 50
+        )
         await run(cfg.resolved_jobs()[0])
     assert bad.writers == []
 
@@ -210,9 +214,11 @@ async def test_job_runner_setup_failure_is_recorded(tmp_path: Path, case: str) -
     app = create_app(cfg, storages=storages, start_background=False)
     async with app.router.lifespan_context(app), client_for(app) as client:
         if case == "factory_raises":
-            run = make_job_runner(_boom, storages, app.state.state)
+            run = make_job_runner(_boom, storages, app.state.state, app.state.cache, 50)
         else:
-            run = make_job_runner(lambda s: FakeDumper("print('x')"), {}, app.state.state)
+            run = make_job_runner(
+                lambda s: FakeDumper("print('x')"), {}, app.state.state, app.state.cache, 50
+            )
         await run(cfg.resolved_jobs()[0])  # must not raise
         body = (await client.get("/api/v1/status")).json()
         assert [(e["status"], e["error"]) for e in body["entries"]] == [("failed", "dump_failed")]
@@ -343,7 +349,9 @@ async def test_job_runner_records_unexpected_run_job_exception(
     storages: dict[str, Storage] = {"nas": LocalStorage("nas", tmp_path / "nas")}
     app = create_app(cfg, storages=storages, start_background=False)
     async with app.router.lifespan_context(app), client_for(app) as client:
-        run = make_job_runner(lambda s: FakeDumper(), storages, app.state.state)
+        run = make_job_runner(
+            lambda s: FakeDumper(), storages, app.state.state, app.state.cache, 50
+        )
         await run(cfg.resolved_jobs()[0])  # must not raise
         body = (await client.get("/api/v1/status")).json()
         assert [(e["status"], e["error"]) for e in body["entries"]] == [("failed", "dump_failed")]
@@ -363,7 +371,9 @@ async def test_job_runner_propagates_cancellation(
     storages: dict[str, Storage] = {"nas": LocalStorage("nas", tmp_path / "nas")}
     app = create_app(cfg, storages=storages, start_background=False)
     async with app.router.lifespan_context(app):
-        run = make_job_runner(lambda s: FakeDumper(), storages, app.state.state)
+        run = make_job_runner(
+            lambda s: FakeDumper(), storages, app.state.state, app.state.cache, 50
+        )
         with pytest.raises(asyncio.CancelledError):
             await run(cfg.resolved_jobs()[0])
         assert app.state.state.snapshot(datetime.now(UTC)).job_failures == {}
@@ -375,3 +385,37 @@ async def test_healthz_ok_with_no_jobs(tmp_path: Path) -> None:
     async with app.router.lifespan_context(app), client_for(app) as client:
         r = await client.get("/healthz")
         assert r.status_code == 200 and r.json() == {"status": "ok"}
+
+
+async def test_job_runner_writes_history_file(tmp_path: Path) -> None:
+    cfg = config(tmp_path)
+    storages: dict[str, Storage] = {"nas": LocalStorage("nas", tmp_path / "nas")}
+    app = create_app(cfg, storages=storages, start_background=False)
+    async with app.router.lifespan_context(app):
+        run = make_job_runner(
+            lambda s: FakeDumper("print('x')"), storages, app.state.state, app.state.cache, 50
+        )
+        await run(cfg.resolved_jobs()[0])
+    doc = json.loads((tmp_path / "nas" / "j" / "shop" / "history.json").read_bytes())
+    assert [r["ok"] for r in doc["runs"]] == [True]
+
+
+async def test_history_write_failure_keeps_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import db_backup.app as app_mod
+
+    async def boom(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("history exploded: db-secret-host")
+
+    monkeypatch.setattr(app_mod, "write_result_history", boom)
+    cfg = config(tmp_path)
+    storages: dict[str, Storage] = {"nas": LocalStorage("nas", tmp_path / "nas")}
+    app = create_app(cfg, storages=storages, start_background=False)
+    async with app.router.lifespan_context(app), client_for(app) as client:
+        run = make_job_runner(
+            lambda s: FakeDumper("print('x')"), storages, app.state.state, app.state.cache, 50
+        )
+        await run(cfg.resolved_jobs()[0])
+        body = (await client.get("/api/v1/status")).json()
+        assert body["entries"][0]["status"] == "ok"

@@ -1,6 +1,7 @@
 import asyncio
 import gzip
 import os
+import sys
 import time
 from datetime import timedelta
 from pathlib import Path
@@ -330,3 +331,79 @@ async def test_unexpected_discovery_exception_recorded(tmp_path, caplog):
     assert recorder.failures == [("main", ErrorCategory.DISCOVERY_FAILED, FIXED_NOW)]
     assert recorder.results == [] and dumper.dumped == []
     assert "discovery crashed" in caplog.text
+
+
+class _CrmFails(FakeDumper):
+    def dump_command(self, database):
+        if database == "crm":
+            return [sys.executable, "-c", "import sys; sys.exit(3)"], {}
+        return super().dump_command(database)
+
+
+async def test_runner_calls_after_for_all_results(tmp_path):
+    order: list[str] = []
+
+    class Store(LocalStorage):
+        async def list(self, prefix=""):
+            order.append("retain")
+            return await super().list(prefix)
+
+    seen: list[tuple[str, bool]] = []
+
+    async def after(result):
+        order.append("after")
+        seen.append((result.database, result.targets[0].ok))
+
+    recorder = RecordingRecorder()
+    job = make_job(databases=("shop", "crm"))
+    await run_job(
+        job,
+        _CrmFails("print('x')"),
+        {"a": Store("a", tmp_path)},
+        recorder,
+        clock=fixed_clock(),
+        after=after,
+    )
+    assert seen == [("shop", True), ("crm", False)]
+    assert order.index("after") > order.index("retain")  # after the retention loop
+    assert order.count("after") == 2
+
+
+async def test_runner_after_receives_timed_out_result(tmp_path):
+    seen = []
+
+    async def after(result):
+        seen.append(result)
+
+    job = make_job(timeout=timedelta(seconds=0.3))
+    await run_job(
+        job,
+        FakeDumper("import time; time.sleep(30)"),
+        {"a": LocalStorage("a", tmp_path)},
+        RecordingRecorder(),
+        clock=fixed_clock(),
+        after=after,
+    )
+    assert [[t.error for t in r.targets] for r in seen] == [[ErrorCategory.TIMEOUT]]
+
+
+async def test_after_exception_does_not_change_results(tmp_path, caplog):
+    calls = []
+
+    async def after(result):
+        calls.append(result.database)
+        raise RuntimeError("boom")
+
+    recorder = RecordingRecorder()
+    job = make_job(databases=("shop", "crm"))
+    await run_job(
+        job,
+        FakeDumper("print('x')"),
+        {"a": LocalStorage("a", tmp_path)},
+        recorder,
+        clock=fixed_clock(),
+        after=after,
+    )
+    assert calls == ["shop", "crm"]
+    assert [[t.ok for t in r.targets] for r in recorder.results] == [[True], [True]]
+    assert "history" in caplog.text or "after" in caplog.text

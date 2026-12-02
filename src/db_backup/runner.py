@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal, Protocol, cast
@@ -340,6 +340,7 @@ async def run_job(
     recorder: ResultRecorder,
     *,
     clock: Callable[[], datetime] = utcnow,
+    after: Callable[[DatabaseResult], Awaitable[None]] | None = None,
 ) -> None:
     """Back up every selected database of ``job`` sequentially, recording each result.
 
@@ -369,6 +370,7 @@ async def run_job(
         return
 
     committed: list[DatabaseResult] = []
+    recorded: list[DatabaseResult] = []
     for database in select_databases(available, job.databases, job.exclude):
         started = clock()
         try:
@@ -376,7 +378,9 @@ async def run_job(
                 result = await _dump_database(job, database, dumper, storages, clock=clock)
         except TimeoutError:
             logger.error("job timed out", extra=log | {"database": database})
-            await recorder.record(_timed_out(job, database, started, clock()))
+            timed_out = _timed_out(job, database, started, clock())
+            await recorder.record(timed_out)
+            recorded.append(timed_out)
             break
         except Exception:
             # Unexpected bug: record a failure rather than nothing, keep going.
@@ -386,6 +390,7 @@ async def run_job(
             ]
             result = DatabaseResult(job.name, database, started, clock(), targets)
         await recorder.record(result)
+        recorded.append(result)
         if any(t.ok for t in result.targets):
             committed.append(result)
 
@@ -393,3 +398,13 @@ async def run_job(
     # nor starve the remaining databases.
     for result in committed:
         await _retain(job, result, storages)
+
+    # Per-run hook (history file): never affects recorded state, never stops later results.
+    if after is not None:
+        for result in recorded:
+            try:
+                await after(result)
+            except Exception:
+                logger.error(
+                    "after hook failed", extra=log | {"database": result.database}, exc_info=False
+                )

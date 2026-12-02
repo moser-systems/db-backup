@@ -49,3 +49,8 @@ def test_extension_for() -> None:
     assert extension_for("mariadb", "zstd") == "sql.zst"
     assert extension_for("mariadb", "none") == "sql"
     assert extension_for("postgresql", "zstd") == "dump"
+
+
+def test_history_file_is_not_a_backup() -> None:
+    assert parse_backup_key("j/history/history.json") is None
+    assert parse_backup_key("j/shop/history.json") is None
