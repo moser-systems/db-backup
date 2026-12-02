@@ -132,23 +132,32 @@ async def test_logout(app: FastAPI, anon: httpx.AsyncClient) -> None:
 
 
 @pytest.mark.parametrize("username", [TEST_USER, "someone-else"])
-async def test_password_verified_off_the_event_loop(
+async def test_password_always_verified(
     anon: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, username: str
 ) -> None:
-    import threading
-
     import db_backup.web_auth as web_auth
 
     real = web_auth.verify_password
-    threads: list[threading.Thread] = []
+    calls: list[str] = []
 
     def spy(password: str, encoded: str) -> bool:
-        threads.append(threading.current_thread())
+        calls.append(password)
         return real(password, encoded)
 
     monkeypatch.setattr(web_auth, "verify_password", spy)
     r = await anon.post("/login", data={"username": username, "password": TEST_PASSWORD})
     assert r.status_code == (303 if username == TEST_USER else 401)
-    # Always verified (no username timing oracle), and never on the loop's thread.
-    assert len(threads) == 1
-    assert threads[0] is not threading.main_thread()
+    assert len(calls) == 1  # also for a wrong username: no username timing oracle
+
+
+async def test_concurrent_wrong_logins_throttled(anon: httpx.AsyncClient) -> None:
+    import asyncio
+
+    rs = await asyncio.gather(
+        *[
+            anon.post("/login", data={"username": TEST_USER, "password": f"wrong{i}"})
+            for i in range(30)
+        ]
+    )
+    codes = [r.status_code for r in rs]
+    assert (codes.count(401), codes.count(429)) == (5, 25)

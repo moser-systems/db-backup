@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import hmac
 import logging
 from datetime import datetime
@@ -78,9 +77,12 @@ async def login(request: Request) -> Response:
 
     username = data.get("username", "")
     # Always verify the password, so a wrong username takes as long as a wrong password.
-    # scrypt takes tens of ms: run it in a thread so it does not block the event loop.
-    password_ok = await asyncio.to_thread(
-        verify_password, data.get("password", ""), config.auth.password_hash.get_secret_value()
+    # Deliberately synchronous (no await between blocked() and failure()): an await here
+    # would let a concurrent burst from one IP pass blocked() before any failure is
+    # recorded, defeating the throttle, and would run many 16 MiB scrypt calls in
+    # parallel threads (unbounded memory for unauthenticated requests).
+    password_ok = verify_password(
+        data.get("password", ""), config.auth.password_hash.get_secret_value()
     )
     user_ok = hmac.compare_digest(username.encode(), config.auth.username.encode())
     if not (password_ok and user_ok):
