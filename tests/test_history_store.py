@@ -5,12 +5,14 @@ import json
 import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from db_backup.cache import Cache
 from db_backup.history_store import (
+    HISTORY_MAX_BYTES,
     HistoryFileError,
     HistoryImporter,
     HistoryRun,
@@ -86,6 +88,47 @@ def test_render_trims_and_sorts() -> None:
         run_at(i).started_at.isoformat() for i in (5, 4, 3)
     ]
     assert doc["runs"][2]["ok"] is False  # later in list wins on duplicate started_at
+
+
+def test_render_is_compact() -> None:
+    data = render_history("j", "shop", "nas", [run_at(0)], 50)
+    assert b"\n" not in data[:-1] and b": " not in data and b", " not in data
+    assert data.startswith(b'{"format":"db-backup/history","version":1,"job":"j"')
+
+
+def test_parse_accepts_indented_file() -> None:
+    doc = json.loads(render_history("j", "shop", "nas", [run_at(1), run_at(0)], 50))
+    runs, skipped = parse_history(json.dumps(doc, indent=2).encode())
+    assert runs == [run_at(1), run_at(0)] and skipped == 0
+
+
+def test_render_never_exceeds_read_limit() -> None:
+    runs = [run_at(i) for i in range(10000)]
+    data = render_history("j", "shop", "nas", runs, 10000)
+    assert len(data) <= HISTORY_MAX_BYTES
+    parsed, skipped = parse_history(data)
+    assert skipped == 0
+    assert 0 < len(parsed) < 10000  # oldest dropped to fit
+    assert parsed == [run_at(i) for i in range(9999, 9999 - len(parsed), -1)]
+    # The newest run fills up to the limit: one more entry would not fit.
+    assert len(data) > HISTORY_MAX_BYTES - 200
+
+
+async def test_huge_keep_history_stays_writable(tmp_path: Path) -> None:
+    cache = await open_cache(tmp_path)
+    root = tmp_path / "nas"
+    storage = LocalStorage("nas", root)
+    (root / "j" / "shop").mkdir(parents=True)
+    (root / "j" / "shop" / "history.json").write_bytes(
+        render_history("j", "shop", "nas", [run_at(i) for i in range(10000)], 10000)
+    )
+    await write_history(storage, cache, result_at(10000), "nas", 10000)
+    await write_history(storage, cache, result_at(10001), "nas", 10000)
+    data = (root / "j" / "shop" / "history.json").read_bytes()
+    assert len(data) <= HISTORY_MAX_BYTES
+    runs, _ = parse_history(data)
+    assert runs[0] == run_at(10001) and runs[1] == run_at(10000)
+    await cache.close()
 
 
 @pytest.mark.parametrize(
@@ -298,6 +341,87 @@ async def test_import_skips_broken_file(tmp_path: Path) -> None:
     assert res.skipped_files == 1
     assert res.imported == 1
     assert res.skipped_targets == []
+    await cache.close()
+
+
+class SlowReadStorage:
+    """Delegates to ``inner``; every ``open_reader`` first sleeps (``hang`` keys forever)."""
+
+    def __init__(self, inner: Storage, delay: float, hang: frozenset[str] = frozenset()) -> None:
+        self.inner = inner
+        self.name = inner.name
+        self.delay = delay
+        self.hang = hang
+
+    async def list(self, prefix: str = "") -> list[StoredObject]:
+        return await self.inner.list(prefix)
+
+    async def open_reader(self, key: str) -> Any:
+        if key in self.hang:
+            await asyncio.Event().wait()
+        await asyncio.sleep(self.delay)
+        return await self.inner.open_reader(key)
+
+
+def _seed_dbs(root: Path, names: list[str]) -> None:
+    for db in names:
+        (root / "j" / db).mkdir(parents=True)
+        (root / "j" / db / "history.json").write_bytes(
+            render_history("j", db, "nas", [run_at(0)], 50)
+        )
+
+
+async def test_import_timeout_is_per_file_not_per_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import db_backup.history_store as hs
+
+    # Old single budget (whole target) would be exceeded: 6 reads x 0.05 s > 0.1 s.
+    monkeypatch.setattr(hs, "HISTORY_TIMEOUT", 0.1)
+    monkeypatch.setattr(hs, "HISTORY_LIST_TIMEOUT", 0.1)
+    monkeypatch.setattr(hs, "HISTORY_READ_TIMEOUT", 0.5)
+    root = tmp_path / "nas"
+    dbs = [f"db{i}" for i in range(6)]
+    _seed_dbs(root, dbs)
+    cache = await open_cache(tmp_path)
+    storage = SlowReadStorage(LocalStorage("nas", root), 0.05)
+    jobs = [make_job(name="j", targets=("nas",))]
+    res = await import_history(jobs, {"nas": storage}, cache)  # type: ignore[dict-item]
+    assert (res.imported, res.skipped_targets, res.skipped_files) == (6, [], 0)
+    await cache.close()
+
+
+async def test_import_hanging_file_skipped_others_imported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import db_backup.history_store as hs
+
+    monkeypatch.setattr(hs, "HISTORY_TIMEOUT", 0.2)
+    monkeypatch.setattr(hs, "HISTORY_LIST_TIMEOUT", 0.2)
+    monkeypatch.setattr(hs, "HISTORY_READ_TIMEOUT", 0.1)
+    root = tmp_path / "nas"
+    _seed_dbs(root, ["a", "b", "c"])
+    cache = await open_cache(tmp_path)
+    storage = SlowReadStorage(LocalStorage("nas", root), 0, hang=frozenset({"j/a/history.json"}))
+    jobs = [make_job(name="j", targets=("nas",))]
+    res = await import_history(jobs, {"nas": storage}, cache)  # type: ignore[dict-item]
+    assert (res.imported, res.skipped_targets, res.skipped_files) == (2, [], 1)
+    assert {r.database for r in await cache.history("j", 50)} == {"b", "c"}
+    await cache.close()
+
+
+async def test_import_listing_timeout_skips_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import db_backup.history_store as hs
+
+    monkeypatch.setattr(hs, "HISTORY_TIMEOUT", 0.05)
+    monkeypatch.setattr(hs, "HISTORY_LIST_TIMEOUT", 0.05)
+    cache = await open_cache(tmp_path)
+    storage = GateStorage(LocalStorage("nas", tmp_path / "nas"))  # list never returns
+    jobs = [make_job(name="j", targets=("nas",))]
+    res = await import_history(jobs, {"nas": storage}, cache)  # type: ignore[dict-item]
+    assert (res.imported, res.skipped_targets, res.skipped_files) == (0, ["nas"], 0)
     await cache.close()
 
 

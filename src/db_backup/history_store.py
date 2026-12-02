@@ -16,7 +16,6 @@ import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
 
 from db_backup.cache import Cache, RunRow
 from db_backup.config import Job
@@ -30,7 +29,10 @@ logger = logging.getLogger(__name__)
 
 HISTORY_FORMAT = "db-backup/history"
 HISTORY_VERSION = 1
-HISTORY_TIMEOUT = 30.0  # seconds per target
+HISTORY_TIMEOUT = 30.0  # seconds per target for one history write
+HISTORY_LIST_TIMEOUT = 30.0  # import: listing one job's prefix on a target
+HISTORY_READ_TIMEOUT = 30.0  # import: reading one history file
+HISTORY_MAX_BYTES = 1024 * 1024  # read limit; the writer never produces more
 ABORT_TIMEOUT = 5.0
 _VALID_ERRORS = frozenset(e.value for e in ErrorCategory)
 
@@ -104,31 +106,60 @@ def parse_history(data: bytes) -> tuple[list[HistoryRun], int]:
     return runs, skipped
 
 
+_COMPACT = (",", ":")
+
+
 def render_history(
     job: str, database: str, target: str, runs: list[HistoryRun], keep: int
 ) -> bytes:
+    """Compact JSON, newest first, at most ``keep`` runs and ``HISTORY_MAX_BYTES`` bytes.
+
+    If ``keep`` runs would exceed the read limit, the oldest are dropped: a file the
+    reader rejects would freeze the history forever.
+    """
     by_start: dict[datetime, HistoryRun] = {}
     for run in runs:
         by_start[run.started_at.astimezone(UTC)] = run  # later in list wins
     ordered = sorted(by_start.items(), key=lambda kv: kv[0], reverse=True)[:keep]
-    doc: dict[str, Any] = {
-        "format": HISTORY_FORMAT,
-        "version": HISTORY_VERSION,
-        "job": job,
-        "database": database,
-        "target": target,
-        "runs": [
+    entries = [
+        json.dumps(
             {
                 "started_at": started.isoformat(),
                 "finished_at": r.finished_at.astimezone(UTC).isoformat(),
                 "ok": r.ok,
                 "size": r.size,
                 "error": r.error,
-            }
-            for started, r in ordered
-        ],
-    }
-    return (json.dumps(doc, indent=2, sort_keys=False) + "\n").encode("utf-8")
+            },
+            separators=_COMPACT,
+        )
+        for started, r in ordered
+    ]
+    head = json.dumps(
+        {
+            "format": HISTORY_FORMAT,
+            "version": HISTORY_VERSION,
+            "job": job,
+            "database": database,
+            "target": target,
+        },
+        separators=_COMPACT,
+    )
+    # Layout: head without "}" + ',"runs":[' + entries joined by "," + "]}\n" (ASCII only).
+    prefix = head[:-1] + ',"runs":['
+    budget = HISTORY_MAX_BYTES - len(prefix) - len("]}\n")
+    count = 0
+    for entry in entries:
+        need = len(entry) + (1 if count else 0)
+        if need > budget:
+            break
+        budget -= need
+        count += 1
+    if count < len(entries):
+        logger.info(
+            "history file trimmed to fit the size limit",
+            extra={"job": job, "database": database, "target": target, "runs": count},
+        )
+    return (prefix + ",".join(entries[:count]) + "]}\n").encode("ascii")
 
 
 def _from_row(row: RunRow) -> HistoryRun:
@@ -160,7 +191,7 @@ async def write_history(
     key = history_key(result.job, result.database)
     try:
         try:
-            raw = await read_bytes(storage, key)
+            raw = await read_bytes(storage, key, HISTORY_MAX_BYTES)
         except StorageNotFound:
             raise
         except StorageError as e:
@@ -231,27 +262,32 @@ class ImportResult:
 async def _import_target(
     job: Job, target: str, storage: Storage, cache: Cache, result: ImportResult
 ) -> None:
-    """Import all history files of ``job`` on ``target``; raises on listing failure/timeout."""
-    async with asyncio.timeout(HISTORY_TIMEOUT):
+    """Import all history files of ``job`` on ``target``; raises on listing failure/timeout.
+
+    Listing and each file read have their own timeout: one slow or hanging file (e.g. a
+    new FTP connection per read) skips only that file, never the remaining ones.
+    """
+    async with asyncio.timeout(HISTORY_LIST_TIMEOUT):
         objects = await storage.list(f"{job.name}/")
-        keys = sorted(o.key for o in objects)
-        for key in keys:
-            parts = key.split("/")
-            if len(parts) != 3 or parts[0] != job.name or parts[2] != "history.json":
-                continue
-            database = parts[1]
-            log = {"job": job.name, "target": target, "database": database}
-            try:
-                runs, bad_entries = parse_history(await read_bytes(storage, key))
-            except TimeoutError:
-                raise
-            except Exception:
-                logger.warning("history import: file unreadable", extra=log)
-                result.skipped_files += 1
-                continue
-            if bad_entries:
-                logger.warning("history import: %d invalid entries skipped", bad_entries, extra=log)
-            result.imported += await cache.import_runs(job.name, database, target, runs)
+    keys = sorted(o.key for o in objects)
+    for key in keys:
+        parts = key.split("/")
+        if len(parts) != 3 or parts[0] != job.name or parts[2] != "history.json":
+            continue
+        database = parts[1]
+        log = {"job": job.name, "target": target, "database": database}
+        try:
+            async with asyncio.timeout(HISTORY_READ_TIMEOUT):
+                data = await read_bytes(storage, key, HISTORY_MAX_BYTES)
+            runs, bad_entries = parse_history(data)
+        except Exception as e:  # includes TimeoutError; storage text stays at DEBUG
+            logger.warning("history import: file unreadable", extra=log)
+            logger.debug("history import file error detail: %r", e, extra=log)
+            result.skipped_files += 1
+            continue
+        if bad_entries:
+            logger.warning("history import: %d invalid entries skipped", bad_entries, extra=log)
+        result.imported += await cache.import_runs(job.name, database, target, runs)
 
 
 async def import_history(

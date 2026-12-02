@@ -295,7 +295,9 @@ Every download is audit-logged with `event=download`, job, database, target, `fi
 After each run (and after retention, best effort, 30 s per target) db-backup writes
 `<job>/<database>/history.json` next to the backups on every target. It holds a format version and
 the newest `history_keep` runs, newest first, with error categories only. A missing file is seeded
-from the cache.
+from the cache. The file is compact JSON and never larger than 1 MiB (the limit the reader
+accepts); with a very large `history_keep` (roughly above 8,000 runs) the oldest runs are dropped
+to fit.
 
 **A broken, unknown-version or partially invalid history file is never overwritten.** History
 writes for that job x database x target then stop and an ERROR `history write failed: broken
@@ -305,6 +307,8 @@ history file` is logged until you delete or repair the file.
 fresh (during the "Determining status" phase), and on demand with "Load history from store" in the
 user menu (`POST /admin/import-history`). Runs are deduplicated. The newest run from the store may
 set the last attempt or failure, but a newer backup file wins, so no false alarm is raised.
+Listing a target and reading each history file have their own 30 s timeout: an unreachable target
+is skipped as a whole, a slow or unreadable file only skips that file.
 
 **Single instance.** Exactly one db-backup instance may write a given store. Do not run a
 canary or rolling overlap, and do not point a second environment at the same bucket/path or
