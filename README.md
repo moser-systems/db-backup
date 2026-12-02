@@ -219,8 +219,11 @@ Cross-origin `POST`s are rejected with 403 and websockets are rejected. Sessions
 so a restart means logging in again. After 5 failed logins from one IP within 15 minutes, further
 attempts get 429. The session cookie is `db_backup_session` (HttpOnly, `SameSite=Strict`, `Secure`
 when served over HTTPS). Behind a reverse proxy that terminates TLS, `Secure` is only set if the
-app sees `https`: configure uvicorn's proxy headers (`forwarded_allow_ips`) so the forwarded
-scheme is trusted.
+app sees `https`. db-backup has no option for this; uvicorn reads the `FORWARDED_ALLOW_IPS`
+environment variable (default `127.0.0.1`), so set `FORWARDED_ALLOW_IPS=<proxy ip>` to trust the
+proxy's `X-Forwarded-*` headers. The login throttle and the download audit `client_ip` use the
+client address uvicorn sees: behind a proxy without trusted forwarded headers that is the proxy's
+IP, and all clients share one throttle bucket.
 
 **Create the password hash.** `db-backup hash-password` reads the password from stdin or the
 terminal (never as an argument, so it stays out of shell history and process lists) and prints the
@@ -228,8 +231,11 @@ hash:
 
 ```sh
 db-backup hash-password
-docker run --rm -it ghcr.io/moser-systems/db-backup db-backup hash-password
+docker run --rm -it ghcr.io/moser-systems/db-backup:0.2.0 db-backup hash-password
 ```
+
+On a terminal it asks twice (repeat prompt); piped input is read as the first line only. To pipe
+into Docker use `docker run --rm -i` (no `-t`), e.g. `printf '%s\n' "$PW" | docker run --rm -i ghcr.io/moser-systems/db-backup:0.2.0 db-backup hash-password`.
 
 Put the output into the environment (unquoted in `.env`) and reference it as
 `password_hash: ${DB_BACKUP_ADMIN_HASH}`.
@@ -414,7 +420,8 @@ uv run ruff check . && uv run mypy src
 Record user-facing changes in [CHANGELOG.md](CHANGELOG.md) under `Unreleased`
 ([Keep a Changelog](https://keepachangelog.com/en/1.1.0/)). On release, rename that section to the
 new version with its date, bump `version` in `pyproject.toml` and push a `vX.Y.Z` tag — the image
-workflow then publishes `X.Y.Z` and `X.Y` image tags.
+workflow then publishes `X.Y.Z` and `X.Y` image tags. On release also bump the image tag in the
+Quick start and Authentication examples.
 
 ### CI and dependency updates
 
