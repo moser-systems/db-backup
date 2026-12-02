@@ -66,6 +66,7 @@ class _LocalReader:
     def __init__(self, fh: BinaryIO, size: int) -> None:
         self._fh = fh
         self.size: int | None = size
+        self._closed = False
 
     async def chunks(self) -> AsyncIterator[bytes]:
         while True:
@@ -78,6 +79,9 @@ class _LocalReader:
             yield data
 
     async def aclose(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
         await asyncio.to_thread(self._fh.close)
 
 

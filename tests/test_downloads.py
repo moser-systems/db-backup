@@ -241,6 +241,7 @@ async def test_download_midstream_error_aborts(
     assert storage.reader.closed >= 1
     audit = [x for x in caplog.records if x.getMessage() == "download"]
     assert [x.result for x in audit] == ["aborted"]  # type: ignore[attr-defined]
+    assert "secret.example" not in caplog.text  # any level, incl. tracebacks
     info_text = " ".join(x.getMessage() for x in caplog.records if x.levelno <= logging.INFO)
     assert "secret.example" not in info_text
 
@@ -295,3 +296,87 @@ async def test_download_requires_session(app: FastAPI, roots: dict[str, Path]) -
         )
     assert r.status_code == 303
     assert r.headers["location"].startswith("/login")
+
+
+def _http_scope(app: FastAPI, path: str) -> dict[str, Any]:
+    cookie = f"{SESSION_COOKIE}={app.state.sessions.create()}".encode()
+    return {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.4"},
+        "http_version": "1.1",
+        "method": "GET",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "root_path": "",
+        "scheme": "http",
+        "headers": [(b"host", b"test"), (b"cookie", cookie)],
+        "client": ("127.0.0.1", 1234),
+        "server": ("test", 80),
+    }
+
+
+class _OkReader:
+    size: int | None = 10
+
+    def __init__(self, close_error: bool = False) -> None:
+        self.closed = 0
+        self.close_error = close_error
+
+    async def chunks(self) -> AsyncIterator[bytes]:
+        yield b"x" * 10
+
+    async def aclose(self) -> None:
+        self.closed += 1
+        if self.close_error:
+            raise StorageError("close failed: host secret.example")
+
+
+class _OkStorage(FailingStorage):
+    def __init__(self, reader: _OkReader) -> None:
+        super().__init__("a")
+        self.reader = reader
+
+    async def open_reader(self, key: str) -> Any:
+        return self.reader
+
+
+PATH = "/jobs/j/backups/a/shop/shop-20261201T020000Z.sql.gz"
+
+
+async def test_download_never_started_closes_and_audits(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    reader = _OkReader()
+    storages: dict[str, Storage] = {"a": _OkStorage(reader)}
+    app = create_app(config(tmp_path, ["a"]), storages=storages, start_background=False)
+    caplog.set_level(logging.INFO)
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: dict[str, Any]) -> None:
+        raise OSError("client gone")
+
+    async with app.router.lifespan_context(app):
+        with pytest.raises(Exception):  # noqa: B017 - ClientDisconnect (starlette >= 0.4x)
+            await app(_http_scope(app, PATH), receive, send)  # type: ignore[arg-type]
+    assert reader.closed == 1
+    audit = [x for x in caplog.records if x.getMessage() == "download"]
+    assert [x.result for x in audit] == ["aborted"]  # type: ignore[attr-defined]
+
+
+async def test_download_close_error_does_not_abort(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    reader = _OkReader(close_error=True)
+    storages: dict[str, Storage] = {"a": _OkStorage(reader)}
+    app = create_app(config(tmp_path, ["a"]), storages=storages, start_background=False)
+    caplog.set_level(logging.INFO)
+    async with app.router.lifespan_context(app), await make_client(app) as c:
+        r = await c.get(PATH)
+    assert r.status_code == 200
+    assert r.content == b"x" * 10
+    audit = [x for x in caplog.records if x.getMessage() == "download"]
+    assert [x.result for x in audit] == ["ok"]  # type: ignore[attr-defined]
+    assert "secret.example" not in caplog.text

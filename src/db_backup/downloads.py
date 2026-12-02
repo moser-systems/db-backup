@@ -11,13 +11,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response, StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 from db_backup.config import Job
 from db_backup.naming import BackupRef, parse_backup_key
@@ -111,36 +113,72 @@ def _disposition(filename: str) -> str:
     return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(filename, safe='')}"
 
 
-async def _body(
-    reader: Reader, *, job: str, database: str, target: str, filename: str, client_ip: str
-) -> AsyncIterator[bytes]:
-    result = "aborted"  # also covers client disconnect (GeneratorExit / cancellation)
-    try:
-        async for chunk in reader.chunks():
-            yield chunk
-        result = "ok"
-    except Exception as e:
-        result = "aborted" if isinstance(e, StorageError) else "error"
-        # Only the target: storage messages may contain hosts or paths.
-        logger.warning("download failed mid-stream", extra={"job": job, "target": target})
-        raise  # propagate so the server aborts the connection instead of ending cleanly
-    finally:
+class _Download:
+    """One download's reader, outcome and audit record (written exactly once)."""
+
+    def __init__(
+        self, reader: Reader, *, job: str, database: str, target: str, filename: str, ip: str
+    ) -> None:
+        self.reader = reader
+        self.job, self.database, self.target = job, database, target
+        self.filename, self.ip = filename, ip
+        self.result = "aborted"  # until the body finished; covers disconnects and never-started
+        self._finished = False
+
+    async def body(self) -> AsyncGenerator[bytes]:
         try:
-            await reader.aclose()
-        finally:
-            audit.info(
-                "download",
-                extra={
-                    "event": "download",
-                    "job": job,
-                    "database": database,
-                    "target": target,
-                    "file": filename,
-                    "size": reader.size,
-                    "client_ip": client_ip,
-                    "result": result,
-                },
+            async for chunk in self.reader.chunks():
+                yield chunk
+            self.result = "ok"
+        except Exception as e:
+            self.result = "aborted" if isinstance(e, StorageError) else "error"
+            # Only the target: storage messages may contain hosts or paths.
+            logger.warning(
+                "download failed mid-stream", extra={"job": self.job, "target": self.target}
             )
+            # Generic and unchained: the server logs this traceback. Raising (instead of
+            # ending cleanly) makes it abort the connection.
+            raise RuntimeError("download aborted") from None
+
+    async def finish(self) -> None:
+        if self._finished:
+            return
+        self._finished = True
+        try:
+            await self.reader.aclose()
+        except Exception:
+            logger.warning("closing download reader failed", extra={"target": self.target})
+        audit.info(
+            "download",
+            extra={
+                "event": "download",
+                "job": self.job,
+                "database": self.database,
+                "target": self.target,
+                "file": self.filename,
+                "size": self.reader.size,
+                "client_ip": self.ip,
+                "result": self.result,
+            },
+        )
+
+
+class _DownloadResponse(StreamingResponse):
+    """Closes the reader and audits even if the body generator never started."""
+
+    def __init__(self, dl: _Download, **kwargs: Any) -> None:
+        self._body_iter = dl.body()
+        super().__init__(self._body_iter, **kwargs)
+        self._dl = dl
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            try:
+                await self._body_iter.aclose()
+            finally:
+                await self._dl.finish()
 
 
 @router.get("/jobs/{name}/backups/{target}/{database}/{filename}", response_model=None)
@@ -171,7 +209,5 @@ async def download(
     if reader.size is not None:
         headers["Content-Length"] = str(reader.size)
     ip = request.client.host if request.client else "unknown"
-    body = _body(
-        reader, job=name, database=database, target=target, filename=filename, client_ip=ip
-    )
-    return StreamingResponse(body, media_type="application/octet-stream", headers=headers)
+    dl = _Download(reader, job=name, database=database, target=target, filename=filename, ip=ip)
+    return _DownloadResponse(dl, media_type="application/octet-stream", headers=headers)
